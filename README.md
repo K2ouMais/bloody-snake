@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/BloodySnake.png" alt="Bloody Snake Logo" width="364">
+</p>
+
 # Bloody Snake
 
 Ein modernes Neon-Arcade-Snake fürs Terminal, geschrieben in Blood.
