@@ -4,94 +4,94 @@
 
 # Bloody Snake
 
-Ein modernes Neon-Arcade-Snake fürs Terminal, geschrieben in Blood.
+A modern neon arcade snake game for the terminal, written in Blood.
 
-- Flüssige 60-fps-Interpolation auf einem Subzellen-Pixel-Canvas (`▀`-Halbblöcke, Truecolor)
-- Zwei Spielmodi: **Klassisch** (Wände töten) und **Portal** (die Ränder sind Tunnel)
-- Combo-Multiplikator bis ×5, zeitlich begrenzter goldener Bonus, steigendes Tempo
-- Partikel, Screen-Shake, schwebende Punkte, animiertes Menü und Pixel-Font-Logo
-- Persistente Rekorde pro Modus
-- Automatisch mitwachsendes Spielfeld, Zeilenlineal und kompaktes HUD in voller Terminalbreite
+- Smooth 60 fps interpolation on a sub-cell pixel canvas (`▀` half-blocks, truecolor)
+- Two game modes: **Classic** (walls kill) and **Portal** (the edges are tunnels)
+- Combo multiplier up to ×5, timed golden bonus, increasing speed
+- Particles, screen shake, floating score popups, animated menu, and pixel-font logo
+- Persistent best scores per mode
+- Automatically growing playfield, row ruler, and compact HUD across the full terminal width
 
-## Starten
+## Running
 
-Voraussetzungen: Blood (getestet mit `0.0.28`), ein Terminal mit Unicode-Halbblöcken und möglichst 24-Bit-Farbe. Das Minimum liegt bei 58×22 Zellen, empfohlen sind 100×30 oder größer.
+Requirements: Blood (tested with `0.0.28`), a terminal with Unicode half-blocks and ideally 24-bit color. The minimum is 58×22 cells; 100×30 or larger is recommended.
 
 ```sh
 blood run
 ```
 
-Oder bauen und direkt starten:
+Or build and run directly:
 
 ```sh
 blood build
 ./bloody_snake
 ```
 
-## Steuerung
+## Controls
 
-| Taste | Menü | Spiel |
+| Key | Menu | Game |
 |---|---|---|
-| `←` `→` / `A` `D` / `Tab` | Modus wechseln | – |
-| `↑` `↓` `←` `→` / `W` `A` `S` `D` | – | Lenken (Eingaben werden gepuffert) |
-| `Enter` / `Leertaste` | Spiel starten | Im Pause-/Game-over-Screen: weiter bzw. nochmal |
-| `P` / `Esc` | – | Pause / weiter |
-| `R` | – | Sofort neu starten |
-| `Q` | Spiel beenden | Zurück zum Menü |
-| `Strg+C` | Beenden | Beenden |
+| `←` `→` / `A` `D` / `Tab` | Switch mode | – |
+| `↑` `↓` `←` `→` / `W` `A` `S` `D` | – | Steer (inputs are buffered) |
+| `Enter` / `Space` | Start game | On the pause / game-over screen: resume or retry |
+| `P` / `Esc` | – | Pause / resume |
+| `R` | – | Restart immediately |
+| `Q` | Quit game | Back to menu |
+| `Ctrl+C` | Quit | Quit |
 
-Verliert das Terminal den Fokus, pausiert ein laufendes Spiel automatisch.
+When the terminal loses focus, a running game pauses automatically.
 
-## Spielfeld & Zeilen
+## Playfield & Rows
 
-Das Spielfeld wird aus der aktuellen Terminalgröße berechnet und nutzt die verfügbare Fläche aus (2 Spalten × 1 Zeile pro Feld, gedeckelt auf 80×50 Felder):
+The playfield is calculated from the current terminal size and uses the available space (2 columns × 1 row per tile, capped at 80×50 tiles):
 
-| Terminal | Spielfeld |
+| Terminal | Playfield |
 |---|---|
-| 58×22 (Minimum) | 25×17 |
+| 58×22 (minimum) | 25×17 |
 | 80×24 | 36×19 |
 | 100×30 | 46×25 |
 | 120×36 | 56×31 |
 
-Damit man die Zeile der Schlange sofort erkennt:
+So you can spot the snake's row at a glance:
 
-- Links läuft ein **Zeilenlineal** mit 1-basierten Nummern für jede Spielfeldzeile.
-- Die Kopfzeile leuchtet mint und bekommt den Marker `▸`; die Zeile der Frucht ist rosa mit `·`, die Bonuszeile gold mit `◆`.
-- Jede Spielfeldzeile ist genau eine Terminalzeile: abwechselnd helle/dunkle Zeilenbänder, eine klare helle Oberkante pro Zeile und dezente vertikale Hilfslinien machen das Raster eindeutig.
+- A **row ruler** runs down the left side with 1-based numbers for every playfield row.
+- The head row glows mint and gets the `▸` marker; the fruit row is pink with `·`, and the bonus row is gold with `◆`.
+- Each playfield row is exactly one terminal row: alternating light/dark row bands, a clear bright top edge per row, and subtle vertical guides make the grid unambiguous.
 
-Zieht man das Terminalfenster während einer laufenden Runde größer, wächst das Spielfeld sofort mit. Beim Verkleinern bleibt die Runde erhalten, solange Schlange und Pickups hineinpassen; andernfalls startet sie sauber auf dem neuen Feld neu. Ist das Fenster zu klein (unter 58×22), friert das Spiel ein und zeigt einen Vergrößerungshinweis.
+Enlarging the terminal window during a running round immediately grows the playfield. When shrinking, the round is preserved as long as the snake and pickups fit; otherwise it restarts cleanly on the new field. If the window is too small (below 58×22), the game freezes and shows a resize hint.
 
-## Regeln & Punkte
+## Rules & Scoring
 
-- Jede normale Frucht gibt `10 × Combo` Punkte und lässt die Schlange um ein Feld wachsen.
-- Isst du innerhalb von 4,5 Sekunden erneut, steigt der Combo-Multiplikator bis ×5. Läuft der Timer ab, fällt er auf ×1 zurück.
-- Jede fünfte Frucht lässt für 7 Sekunden einen goldenen Bonus erscheinen: `50 × Combo` Punkte, ebenfalls mit Wachstum. Das HUD zeigt seinen Countdown.
-- Das Tempo startet bei 150 ms pro Schritt und sinkt pro Frucht um 4 ms bis auf 62 ms.
-- In **Klassisch** kosten Wandberührungen und Zusammenstöße mit dem eigenen Körper ein Leben. In **Portal** erscheinst du auf der gegenüberliegenden Seite. Das eigene Schwanzende darf man im selben Zug überfahren, in dem es sich weiterbewegt.
+- Each regular fruit awards `10 × Combo` points and grows the snake by one cell.
+- Eating again within 4.5 seconds increases the combo multiplier up to ×5. When the timer expires, it drops back to ×1.
+- Every fifth fruit spawns a golden bonus for 7 seconds: `50 × Combo` points, also with growth. The HUD shows its countdown.
+- Speed starts at 150 ms per step and drops by 4 ms per fruit down to 62 ms.
+- In **Classic**, touching a wall or colliding with your own body costs a life. In **Portal**, you reappear on the opposite side. You may move onto your own tail tip on the same move in which it moves away.
 
-## Rekorde
+## High Scores
 
-Rekorde und der zuletzt gewählte Modus liegen in:
+High scores and the last selected mode are stored in:
 
-- `$XDG_DATA_HOME/bloody-snake/save.json`, falls `XDG_DATA_HOME` gesetzt ist,
-- sonst `~/.local/share/bloody-snake/save.json`.
+- `$XDG_DATA_HOME/bloody-snake/save.json`, if `XDG_DATA_HOME` is set,
+- otherwise `~/.local/share/bloody-snake/save.json`.
 
-Fehlende oder beschädigte Dateien werden ignoriert und durch Standardwerte ersetzt.
+Missing or damaged files are ignored and replaced with defaults.
 
-## Entwicklung
+## Development
 
 ```sh
-blood check   # Typen, Ownership, Effekte
-blood test    # 34 Logik-, Render-, Resize-, Eingabe- und Persistenztests
-blood lint    # Stil- und Soundness-Lints
+blood check   # types, ownership, effects
+blood test    # 34 logic, render, resize, input and persistence tests
+blood lint    # style and soundness lints
 ```
 
-Aufbau:
+Structure:
 
-- `game.blood` – reine, deterministische Spiellogik (Schlange, Kollisionen, Portal-Wrap, Combo, Bonus, Tempo, RNG, Save-Codec)
-- `app.blood` – App-Zustand, Effekt-Partikel, Übergänge und Highscore-Markierung
-- `pixels.blood` – Farb-/Pixel-Primitive, Capsule/Orb/Diamond-Renderer, 5×7-Blockfont, Halbblock-Blitting
-- `scene.blood` – dynamische Spielfeld-Pixelszene mit Zeilenbändern und animierter Menü-Hintergrund
-- `render.blood` – größenabhängiges Layout, HUD, Zeilenlineal, Menü, Countdown, Pause-/Game-over-Overlays, TUI-Canvas-Brücke
-- `main.blood` – Terminal-Loop, Eingabe-Mapping, Fokus-Pause und Datei-Persistenz
-- `game_tests.blood`, `render_tests.blood` – Tests
+- `game.blood` – pure, deterministic game logic (snake, collisions, portal wrap, combo, bonus, speed, RNG, save codec)
+- `app.blood` – app state, effect particles, transitions and high-score tracking
+- `pixels.blood` – color/pixel primitives, capsule/orb/diamond renderers, 5×7 block font, half-block blitting
+- `scene.blood` – dynamic playfield pixel scene with row bands and animated menu background
+- `render.blood` – size-dependent layout, HUD, row ruler, menu, countdown, pause/game-over overlays, TUI canvas bridge
+- `main.blood` – terminal loop, input mapping, focus pause and file persistence
+- `game_tests.blood`, `render_tests.blood` – tests

@@ -63,15 +63,15 @@ pub enum Mode {
 
 pub fn Mode.title(m: Mode) -> str {
     match m {
-        .Classic => "KLASSISCH",
+        .Classic => "CLASSIC",
         .Portal => "PORTAL",
     }
 }
 
 pub fn Mode.tagline(m: Mode) -> str {
     match m {
-        .Classic => "Wände töten. Kein Ausweg.",
-        .Portal => "Ränder werden zu Tunneln.",
+        .Classic => "Walls kill. No escape.",
+        .Portal => "Edges become tunnels.",
     }
 }
 
@@ -94,9 +94,9 @@ pub enum Cause {
 
 pub fn Cause.title(c: Cause) -> str {
     match c {
-        .Wall => "Wand getroffen",
-        .SelfHit => "In den eigenen Schwanz gebissen",
-        .Cleared => "Spielfeld komplett gefüllt",
+        .Wall => "Hit a wall",
+        .SelfHit => "Bit your own tail",
+        .Cleared => "Board completely filled",
     }
 }
 

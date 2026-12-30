@@ -138,18 +138,18 @@ priv fn draw_header(app: App, lay: Layout, mut g: terminal.Grid) {
             put_text(mut g, mx - 2u64, y0, "◆", mcol, C_BG, false)
         }
     }
-    let tag = "FRISS. WACHSE. ÜBERLEBE."
+    let tag = "EAT. GROW. SURVIVE."
     if lay.stage_w >= 80u64 {
         put_center(mut g, x0, y0, lay.stage_w, tag, C_DIM, C_BG, false)
     }
 
     // Second row: compact score / record / combo / bonus strip.
     let score_txt = "${g0.score}"
-    let label_score = "PUNKTE "
+    let label_score = "SCORE "
     let score_w = tw(g, label_score) + tw(g, score_txt)
     let best = g0.high_score()
     let best_txt = "$best"
-    let label_best = "REKORD "
+    let label_best = "BEST "
     let record_w = tw(g, label_best) + tw(g, best_txt)
 
     let comboing = g0.combo_ms > 0u64 && g0.combo > 1u64
@@ -324,14 +324,14 @@ priv fn draw_footer(app: App, lay: Layout, mut g: terminal.Grid) {
     let w = lay.stage_w
     let phase = app.game.phase
     if phase == Phase.Paused {
-        put_center(mut g, x0, y, w, "P / ESC  WEITER   ·   R  NEUSTART   ·   Q  MENÜ", C_MUTED, C_BG, false)
+        put_center(mut g, x0, y, w, "P / ESC  RESUME   ·   R  RESTART   ·   Q  MENU", C_MUTED, C_BG, false)
     } else if phase == Phase.GameOver {
-        put_center(mut g, x0, y, w, "ENTER  NOCHMAL   ·   ESC / Q  MENÜ", C_MUTED, C_BG, false)
+        put_center(mut g, x0, y, w, "ENTER  RETRY   ·   ESC / Q  MENU", C_MUTED, C_BG, false)
     } else if w >= 80u64 {
-        put_text(mut g, x0, y, "PFEILE / WASD  STEUERN   ·   P  PAUSE   ·   R  NEUSTART   ·   ESC  MENÜ", C_MUTED, C_BG, false)
-        put_right(mut g, x0 + w, y, "Q  MENÜ", C_DIM, C_BG, false)
+        put_text(mut g, x0, y, "ARROWS / WASD  STEER   ·   P  PAUSE   ·   R  RESTART   ·   ESC  MENU", C_MUTED, C_BG, false)
+        put_right(mut g, x0 + w, y, "Q  MENU", C_DIM, C_BG, false)
     } else {
-        put_center(mut g, x0, y, w, "PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ", C_MUTED, C_BG, false)
+        put_center(mut g, x0, y, w, "ARROWS/WASD  ·  P PAUSE  ·  R RESTART  ·  Q MENU", C_MUTED, C_BG, false)
     }
 }
 
@@ -355,12 +355,12 @@ priv fn draw_pause_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
     draw_pixel_word(mut g, px + (w - ww) / 2u64, py + 1u64, word, C_MINT_HI, C_CYAN, 0x8AA4FF, C_PANEL, 1u64)
 
     let msg = if app.paused_by_focus {
-        "Fokus verloren – automatisch pausiert."
+        "Focus lost – automatically paused."
     } else {
-        "Das Spiel ist pausiert."
+        "The game is paused."
     }
     put_center(mut g, px, py + 6u64, w, msg, C_INK, C_PANEL, false)
-    put_center(mut g, px, py + 8u64, w, "P / ESC  WEITER   ·   R  NEUSTART   ·   Q  MENÜ", C_MUTED, C_PANEL, false)
+    put_center(mut g, px, py + 8u64, w, "P / ESC  RESUME   ·   R  RESTART   ·   Q  MENU", C_MUTED, C_PANEL, false)
 }
 
 priv fn draw_gameover_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
@@ -388,10 +388,10 @@ priv fn draw_gameover_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
     // Score + record line, centered from colored pieces.
     let score = g0.score
     let best = g0.high_score()
-    let lab1 = "PUNKTE "
+    let lab1 = "SCORE "
     let val1 = "$score"
     let sep = "  ·  "
-    let lab2 = "REKORD "
+    let lab2 = "BEST "
     let val2 = "$best"
     let total = tw(g, lab1) + tw(g, val1) + tw(g, sep) + tw(g, lab2) + tw(g, val2)
     let sx = px + (w - total) / 2u64
@@ -409,11 +409,11 @@ priv fn draw_gameover_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
     put_center(mut g, px, py + 7u64, w, cause_txt, if cleared { C_GOLD } else { C_MUTED }, C_PANEL, false)
 
     if g0.new_record && g0.score > 0u64 {
-        put_center(mut g, px, py + 9u64, w, "◆  NEUER REKORD  ◆", C_GOLD_HI, C_PANEL, true)
+        put_center(mut g, px, py + 9u64, w, "◆  NEW RECORD  ◆", C_GOLD_HI, C_PANEL, true)
     }
 
-    put_center(mut g, px, py + 11u64, w, "ENTER / LEERTASTE  NOCHMAL   ·   ESC / Q  MENÜ", C_INK, C_PANEL, false)
-    put_center(mut g, px, py + 12u64, w, "R  SOFORT NEUSTART", C_DIM, C_PANEL, false)
+    put_center(mut g, px, py + 11u64, w, "ENTER / SPACE  RETRY   ·   ESC / Q  MENU", C_INK, C_PANEL, false)
+    put_center(mut g, px, py + 12u64, w, "R  RESTART NOW", C_DIM, C_PANEL, false)
 }
 
 priv fn render_game(app: App, lay: Layout, mut g: terminal.Grid) {
@@ -494,9 +494,9 @@ priv fn render_menu(app: App, lay: Layout, mut g: terminal.Grid) {
 
         let best = if mode == Mode.Classic { app.game.best_classic } else { app.game.best_portal }
         if best == 0u64 {
-            put_center(mut g, cxp, cards_y + 3u64, cw, "NOCH KEIN REKORD", C_DIM, cbg, false)
+            put_center(mut g, cxp, cards_y + 3u64, cw, "NO RECORD YET", C_DIM, cbg, false)
         } else {
-            let label = "REKORD "
+            let label = "BEST "
             let val = "$best"
             let total_w = tw(g, label) + tw(g, val)
             let bx = cxp + (cw - total_w) / 2u64
@@ -506,8 +506,8 @@ priv fn render_menu(app: App, lay: Layout, mut g: terminal.Grid) {
     }
 
     // Start prompt: key badge + label.
-    let badge = " ENTER / LEERTASTE "
-    let label = "SPIEL STARTEN"
+    let badge = " ENTER / SPACE "
+    let label = "START GAME"
     let bw = tw(g, badge)
     let lw = tw(g, label)
     let total = bw + 2u64 + lw
@@ -524,7 +524,7 @@ priv fn render_menu(app: App, lay: Layout, mut g: terminal.Grid) {
     }
 
     // Bottom hints on a subtle plaque.
-    let hint = "A/D oder ←/→: Modus  ·  Q: Beenden"
+    let hint = "A/D or ←/→: mode  ·  Q: quit"
     let hw = tw(g, hint)
     let hint_y = top + 19u64
     if cols > hw + 8u64 {
@@ -537,10 +537,10 @@ priv fn render_menu(app: App, lay: Layout, mut g: terminal.Grid) {
 priv fn render_too_small(lay: Layout, mut g: terminal.Grid) {
     terminal.clear_rect(mut g, terminal.rect(0u64, 0u64, lay.cols, lay.rows), sty(C_BG, C_BG))
     let title = "BLOODY SNAKE"
-    let line1 = "Terminal zu klein"
-    let line2 = "Benötigt: 58 x 22"
-    let line3 = "Aktuell: ${lay.cols} x ${lay.rows}"
-    let line4 = "Bitte Fenster vergrößern."
+    let line1 = "Terminal too small"
+    let line2 = "Required: 58 x 22"
+    let line3 = "Current: ${lay.cols} x ${lay.rows}"
+    let line4 = "Please enlarge the window."
     if lay.rows >= 6u64 && lay.cols >= 20u64 {
         let start_y = (lay.rows - 5u64) / 2u64
         put_center(mut g, 0u64, start_y, lay.cols, title, C_CORAL, C_BG, true)
