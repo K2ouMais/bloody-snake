@@ -1,0 +1,332 @@
+/// Software pixel canvas, palette helpers and a compact 5x7 block font for Bloody Snake.
+namespace bloody_snake
+
+pub const PI: f64 = 3.141592653589793
+
+pub const C_BG: u32 = 0x05070E
+pub const C_BG_SOFT: u32 = 0x080C17
+pub const C_PANEL: u32 = 0x0B1122
+pub const C_PANEL_HI: u32 = 0x111A33
+pub const C_INK: u32 = 0xEAF2FF
+pub const C_MUTED: u32 = 0x7C8CB0
+pub const C_DIM: u32 = 0x4B5B7C
+pub const C_BORDER: u32 = 0x2C446D
+pub const C_MINT: u32 = 0x5CFFB0
+pub const C_MINT_HI: u32 = 0x8CFFD0
+pub const C_CYAN: u32 = 0x2DD4FF
+pub const C_VIOLET: u32 = 0x7A5CFF
+pub const C_CORAL: u32 = 0xFF4D7D
+pub const C_HOT: u32 = 0xFF3D6E
+pub const C_ORANGE: u32 = 0xFF8A5C
+pub const C_GOLD: u32 = 0xFFD166
+pub const C_GOLD_HI: u32 = 0xFFF1A8
+pub const C_FOOD: u32 = 0xFF4D7D
+pub const C_FOOD_CORE: u32 = 0xFFE3EC
+pub const C_FOOD_GLOW: u32 = 0xFF2E63
+pub const C_BONUS: u32 = 0xFFD166
+pub const C_BONUS_CORE: u32 = 0xFFF8D6
+pub const C_BONUS_GLOW: u32 = 0xFFB347
+pub const C_DANGER: u32 = 0xFF5A6E
+pub const C_DANGER_DEEP: u32 = 0xB4264A
+pub const C_SHADOW: u32 = 0x02040A
+pub const C_WHITE: u32 = 0xFFFFFF
+
+pub fn pix_r(c: u32) -> f64 { ((c >> 16u32) & 0xffu32).to_f64() }
+pub fn pix_g(c: u32) -> f64 { ((c >> 8u32) & 0xffu32).to_f64() }
+pub fn pix_b(c: u32) -> f64 { (c & 0xffu32).to_f64() }
+
+pub fn fclamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
+    let rr = fclamp(r, 0.0, 255.0).to_u32()
+    let gg = fclamp(g, 0.0, 255.0).to_u32()
+    let bb = fclamp(b, 0.0, 255.0).to_u32()
+    (rr << 16u32) | (gg << 8u32) | bb
+}
+
+/// Linear blend between two packed 0xRRGGBB colors.
+pub fn pix_mix(a: u32, b: u32, t: f64) -> u32 {
+    let k = fclamp(t, 0.0, 1.0)
+    pack_rgb(
+        pix_r(a) + (pix_r(b) - pix_r(a)) * k,
+        pix_g(a) + (pix_g(b) - pix_g(a)) * k,
+        pix_b(a) + (pix_b(b) - pix_b(a)) * k,
+    )
+}
+
+/// Three-stop gradient: a -> b for t in 0..0.5, b -> c for t in 0.5..1.
+pub fn pix_grad3(a: u32, b: u32, c: u32, t: f64) -> u32 {
+    let k = fclamp(t, 0.0, 1.0)
+    if k < 0.5 { pix_mix(a, b, k * 2.0) } else { pix_mix(b, c, (k - 0.5) * 2.0) }
+}
+
+pub fn px_index(bw: u64, bh: u64, x: i64, y: i64) -> Option<u64> {
+    if x < 0i64 || y < 0i64 { return .None }
+    let xu = x.to_u64()
+    let yu = y.to_u64()
+    if xu >= bw || yu >= bh { return .None }
+    .Some(yu * bw + xu)
+}
+
+pub fn px_blend(mut buf: Vec<u32>, bw: u64, bh: u64, x: i64, y: i64, color: u32, alpha: f64) {
+    let found = px_index(bw, bh, x, y)
+    if found is .None { return }
+    let idx = match found {
+        .Some(v) => v,
+        .None => 0u64,
+    }
+    let a = fclamp(alpha, 0.0, 1.0)
+    if a <= 0.0 { return }
+    buf[idx] = pix_mix(buf[idx], color, a)
+}
+
+pub fn px_mix(mut buf: Vec<u32>, bw: u64, bh: u64, x: i64, y: i64, color: u32, alpha: f64) {
+    px_blend(mut buf, bw, bh, x, y, color, alpha)
+}
+
+pub fn px_at(buf: Vec<u32>, bw: u64, bh: u64, x: i64, y: i64, fallback: u32) -> u32 {
+    match px_index(bw, bh, x, y) {
+        .Some(idx) => buf[idx],
+        .None => fallback,
+    }
+}
+
+/// Soft radial glow around `(cx, cy)` in pixel coordinates.
+pub fn draw_glow(mut buf: Vec<u32>, bw: u64, bh: u64, cx: f64, cy: f64, radius: f64, color: u32, strength: f64) {
+    if radius <= 0.0 || strength <= 0.0 { return }
+    let x0 = std.f64.floor(cx - radius - 1.0).to_i64()
+    let x1 = std.f64.ceil(cx + radius + 1.0).to_i64()
+    let y0 = std.f64.floor(cy - radius - 1.0).to_i64()
+    let y1 = std.f64.ceil(cy + radius + 1.0).to_i64()
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let dx = (x.to_f64() + 0.5) - cx
+            let dy = (y.to_f64() + 0.5) - cy
+            let d = std.f64.sqrt(dx * dx + dy * dy)
+            if d < radius {
+                let k = 1.0 - d / radius
+                px_blend(mut buf, bw, bh, x, y, color, strength * k * k)
+            }
+        }
+    }
+}
+
+/// Soft-edged, shaded orb with a hot core and a small specular highlight.
+pub fn draw_orb(mut buf: Vec<u32>, bw: u64, bh: u64, cx: f64, cy: f64, radius: f64, core: u32, mid: u32, glow: u32, glow_strength: f64) {
+    draw_glow(mut buf, bw, bh, cx, cy, radius + 5.0, glow, glow_strength)
+    let x0 = std.f64.floor(cx - radius - 1.0).to_i64()
+    let x1 = std.f64.ceil(cx + radius + 1.0).to_i64()
+    let y0 = std.f64.floor(cy - radius - 1.0).to_i64()
+    let y1 = std.f64.ceil(cy + radius + 1.0).to_i64()
+    let hx = cx - radius * 0.34
+    let hy = cy - radius * 0.34
+    let spec_r = radius * 0.36
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let dx = px - cx
+            let dy = py - cy
+            let d = std.f64.sqrt(dx * dx + dy * dy)
+            if d <= radius + 0.5 {
+                let edge = fclamp(radius + 0.35 - d, 0.0, 1.0)
+                let k = fclamp(1.0 - d / radius, 0.0, 1.0)
+                let base = pix_mix(mid, core, k * k)
+                let hd = std.f64.sqrt((px - hx) * (px - hx) + (py - hy) * (py - hy))
+                let spec = if hd < spec_r { (1.0 - hd / spec_r) * 0.85 } else { 0.0 }
+                let c = pix_mix(base, C_WHITE, spec)
+                px_blend(mut buf, bw, bh, x, y, c, edge)
+            }
+        }
+    }
+}
+
+/// Shaded diamond pickup (Manhattan distance), used for the timed golden bonus.
+pub fn draw_diamond(mut buf: Vec<u32>, bw: u64, bh: u64, cx: f64, cy: f64, radius: f64, core: u32, mid: u32, glow: u32, glow_strength: f64) {
+    draw_glow(mut buf, bw, bh, cx, cy, radius + 5.0, glow, glow_strength)
+    let x0 = std.f64.floor(cx - radius - 1.0).to_i64()
+    let x1 = std.f64.ceil(cx + radius + 1.0).to_i64()
+    let y0 = std.f64.floor(cy - radius - 1.0).to_i64()
+    let y1 = std.f64.ceil(cy + radius + 1.0).to_i64()
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let dx = px - cx
+            let dy = py - cy
+            let d = std.f64.abs(dx) + std.f64.abs(dy)
+            if d <= radius + 0.5 {
+                let edge = fclamp(radius + 0.35 - d, 0.0, 1.0)
+                let k = fclamp(1.0 - d / radius, 0.0, 1.0)
+                let base = pix_mix(mid, core, k * k)
+                let spec = if dx < -0.4 && dy < -0.4 { 0.55 } else { 0.0 }
+                let c = pix_mix(base, C_WHITE, spec)
+                px_blend(mut buf, bw, bh, x, y, c, edge)
+            }
+        }
+    }
+}
+
+pub fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let vx = bx - ax
+    let vy = by - ay
+    let len2 = vx * vx + vy * vy
+    let t = if len2 > 0.000001 { fclamp(((px - ax) * vx + (py - ay) * vy) / len2, 0.0, 1.0) } else { 0.0 }
+    let qx = ax + vx * t
+    let qy = ay + vy * t
+    std.f64.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy))
+}
+
+/// Glowing capsule from a to b, shaded toward the center line.
+pub fn draw_capsule(mut buf: Vec<u32>, bw: u64, bh: u64, ax: f64, ay: f64, bx: f64, by: f64, radius: f64, color: u32, alpha: f64) {
+    let lo_x = std.f64.floor(std.f64.min(ax, bx) - radius - 1.0).to_i64()
+    let hi_x = std.f64.ceil(std.f64.max(ax, bx) + radius + 1.0).to_i64()
+    let lo_y = std.f64.floor(std.f64.min(ay, by) - radius - 1.0).to_i64()
+    let hi_y = std.f64.ceil(std.f64.max(ay, by) + radius + 1.0).to_i64()
+    for y in lo_y..=hi_y {
+        for x in lo_x..=hi_x {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let d = seg_dist(px, py, ax, ay, bx, by)
+            if d <= radius + 0.55 {
+                let edge = fclamp((radius + 0.45 - d) / 0.7, 0.0, 1.0)
+                let k = fclamp(1.0 - d / radius, 0.0, 1.0)
+                let c = pix_mix(color, C_WHITE, 0.14 * k * k)
+                px_blend(mut buf, bw, bh, x, y, c, edge * alpha)
+            }
+        }
+    }
+}
+
+/// Shaded round segment / head.
+pub fn draw_ball(mut buf: Vec<u32>, bw: u64, bh: u64, cx: f64, cy: f64, radius: f64, color: u32, alpha: f64) {
+    let x0 = std.f64.floor(cx - radius - 1.0).to_i64()
+    let x1 = std.f64.ceil(cx + radius + 1.0).to_i64()
+    let y0 = std.f64.floor(cy - radius - 1.0).to_i64()
+    let y1 = std.f64.ceil(cy + radius + 1.0).to_i64()
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let dx = px - cx
+            let dy = py - cy
+            let d = std.f64.sqrt(dx * dx + dy * dy)
+            if d <= radius + 0.55 {
+                let edge = fclamp((radius + 0.45 - d) / 0.7, 0.0, 1.0)
+                let k = fclamp(1.0 - d / radius, 0.0, 1.0)
+                let c = pix_mix(color, C_WHITE, 0.15 * k * k)
+                px_blend(mut buf, bw, bh, x, y, c, edge * alpha)
+            }
+        }
+    }
+}
+
+/// Blits an RGB pixel buffer as half-block cells (`▀`): two pixels per terminal cell.
+pub fn blit_pixels(mut g: terminal.Grid, x0: u64, y0: u64, cells_w: u64, cells_h: u64, buf: Vec<u32>, bw: u64, bh: u64, off_x: i64, off_y: i64, backdrop: u32) {
+    let half = std.text.Char(0x2580u32)
+    for cy in 0..cells_h {
+        for cx in 0..cells_w {
+            let sx = cx.to_i64() + off_x
+            let top_y = cy.to_i64() * 2i64 + off_y
+            let top = px_at(buf, bw, bh, sx, top_y, backdrop)
+            let bottom = px_at(buf, bw, bh, sx, top_y + 1i64, backdrop)
+            let st = terminal.style_fg_bg(terminal.hex_color(top), terminal.hex_color(bottom))
+            terminal.put_char(mut g, x0 + cx, y0 + cy, half, st)
+        }
+    }
+}
+
+// --- 5x7 block font (5 bits per row, bit 4 = leftmost column) ---
+
+pub fn glyph_rows(ch: u8) -> [u8; 7] {
+    match ch {
+        32u8 => [0, 0, 0, 0, 0, 0, 0], // space
+        33u8 => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100], // !
+        48u8 => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110], // 0
+        49u8 => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110], // 1
+        50u8 => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111], // 2
+        51u8 => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110], // 3
+        52u8 => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010], // 4
+        53u8 => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110], // 5
+        54u8 => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110], // 6
+        55u8 => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000], // 7
+        56u8 => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110], // 8
+        57u8 => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100], // 9
+        65u8 => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001], // A
+        66u8 => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110], // B
+        67u8 => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110], // C
+        68u8 => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100], // D
+        69u8 => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111], // E
+        70u8 => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000], // F
+        71u8 => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111], // G
+        72u8 => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001], // H
+        73u8 => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110], // I
+        74u8 => [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100], // J
+        75u8 => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001], // K
+        76u8 => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111], // L
+        77u8 => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001], // M
+        78u8 => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001], // N
+        79u8 => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110], // O
+        80u8 => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000], // P
+        81u8 => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101], // Q
+        82u8 => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001], // R
+        83u8 => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110], // S
+        84u8 => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100], // T
+        85u8 => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110], // U
+        86u8 => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100], // V
+        87u8 => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010], // W
+        88u8 => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001], // X
+        89u8 => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100], // Y
+        90u8 => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111], // Z
+        _ => [0b00000, 0b01110, 0b10001, 0b00010, 0b00100, 0b00000, 0b00100], // '?'
+    }
+}
+
+pub fn pixel_word_width(word: str, scale: u64) -> u64 {
+    let n = word.len()
+    if n == 0u64 { return 0u64 }
+    ((n * 6u64 - 1u64) * scale)
+}
+
+/// Draws one glyph as half-block cells. `scale` = 1 gives 5 cols x 4 rows, 2 gives 10 x 7.
+pub fn draw_pixel_glyph(mut g: terminal.Grid, x: u64, y: u64, ch: u8, color: u32, bg: u32, scale: u64) {
+    let rows = glyph_rows(ch)
+    let s = if scale == 0u64 { 1u64 } else { scale }
+    let w = 5u64 * s
+    let cells_h = (7u64 * s + 1u64) / 2u64
+    let half = std.text.Char(0x2580u32)
+    for cy in 0..cells_h {
+        for cx in 0..w {
+            let col = cx / s
+            let bit = 4u64 - col
+            let top_row = (cy * 2u64) / s
+            let bot_row = (cy * 2u64 + 1u64) / s
+            let top_on = false
+            let bot_on = false
+            if top_row < 7u64 {
+                top_on = ((rows[top_row].to_u64() >> bit) & 1u64) != 0u64
+            }
+            if bot_row < 7u64 {
+                bot_on = ((rows[bot_row].to_u64() >> bit) & 1u64) != 0u64
+            }
+            let top_c = if top_on { color } else { bg }
+            let bot_c = if bot_on { color } else { bg }
+            let st = terminal.style_fg_bg(terminal.hex_color(top_c), terminal.hex_color(bot_c))
+            terminal.put_char(mut g, x + cx, y + cy, half, st)
+        }
+    }
+}
+
+/// Draws uppercase pixel text with a three-stop horizontal gradient, top-left at `(x, y)`.
+pub fn draw_pixel_word(mut g: terminal.Grid, x: u64, y: u64, word: str, c0: u32, c1: u32, c2: u32, bg: u32, scale: u64) {
+    let s = if scale == 0u64 { 1u64 } else { scale }
+    let n = word.len()
+    for i in 0..n {
+        let ch = word.byte(i)
+        let t = if n <= 1u64 { 0.0 } else { i.to_f64() / (n - 1u64).to_f64() }
+        let color = pix_grad3(c0, c1, c2, t)
+        draw_pixel_glyph(mut g, x + i * 6u64 * s, y, ch, color, bg, s)
+    }
+}

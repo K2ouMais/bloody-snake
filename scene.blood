@@ -1,0 +1,258 @@
+/// Pixel-art scenes: the playfield, snake, pickups, particles and animated menu backdrop.
+namespace bloody_snake
+
+pub const LABEL_W: u64 = 3u64
+pub const MAX_BOARD_W: u64 = 80u64
+pub const MAX_BOARD_H: u64 = 50u64
+pub const MIN_COLS: u64 = 58u64
+pub const MIN_ROWS: u64 = 22u64
+
+/// Board tile background: alternating horizontal lanes with a crisp top rail and a subtle
+/// vertical guide, so every row of the playfield is easy to follow with the eye.
+priv fn board_bg_pixel(x: u64, y: u64) -> u32 {
+    let ty = y / 2u64
+    let lx = x % 2u64
+    let ly = y % 2u64
+    let base = if (ty % 2u64) == 0u64 { 0x070E1B } else { 0x0B1628 }
+    let c = base
+    if ly == 0u64 { c = pix_mix(c, 0x33528C, 0.50) }
+    if lx == 0u64 { c = pix_mix(c, 0x243D68, 0.34) }
+    c
+}
+
+pub fn snake_color(idx: u64, n: u64, dead: bool) -> u32 {
+    let t = if n <= 1u64 { 0.0 } else { idx.to_f64() / (n - 1u64).to_f64() }
+    if dead {
+        pix_grad3(0xFF7080, C_DANGER_DEEP, 0x4A1430, t)
+    } else if t < 0.42 {
+        pix_mix(0x7CFFC8, C_CYAN, t / 0.42)
+    } else {
+        pix_mix(C_CYAN, C_VIOLET, (t - 0.42) / 0.58)
+    }
+}
+
+/// Builds the complete playfield frame in pixel coordinates (`2 * w` by `2 * h`).
+pub fn build_board_buffer(app: App) -> Vec<u32> {
+    let g = app.game
+    let pw = g.w * 2u64
+    let ph = g.h * 2u64
+    if pw == 0u64 || ph == 0u64 { return Vec.new<u32>() }
+    let buf = Vec.with_capacity<u32>(pw * ph)
+    for y in 0..ph {
+        for x in 0..pw {
+            buf.push(board_bg_pixel(x, y))
+        }
+    }
+
+    // A paused frame is completely static: the pulsing pickup effects freeze with the game.
+    let anim = if g.phase == Phase.Paused { 0.0 } else { app.anim_ms.to_f64() }
+
+    // Timed golden bonus first (under the snake).
+    if g.bonus_active() {
+        if g.bonus is .Some(b) {
+            let bx = cell_px_x(b.x)
+            let by = cell_px_y(b.y)
+            let blink = if g.bonus_ms < 2000u64 {
+                0.5 + 0.5 * std.f64.abs(std.f64.sin(anim / 75.0))
+            } else {
+                1.0
+            }
+            let pulse = 0.5 + 0.5 * std.f64.sin(anim / 115.0)
+            let radius = (2.45 + 0.35 * pulse) * (0.82 + 0.18 * blink)
+            let strength = (0.50 + 0.25 * pulse) * (0.55 + 0.45 * blink)
+            draw_diamond(mut buf, pw, ph, bx, by, radius, C_BONUS_CORE, C_BONUS, C_BONUS_GLOW, strength)
+            // Four-point sparkle glint that slowly rotates in brightness.
+            let spark = (0.5 + 0.5 * std.f64.sin(anim / 90.0)) * blink
+            let ix = bx.to_i64()
+            let iy = by.to_i64()
+            px_blend(mut buf, pw, ph, ix - 4i64, iy, C_WHITE, 0.65 * spark)
+            px_blend(mut buf, pw, ph, ix + 4i64, iy, C_WHITE, 0.65 * spark)
+            px_blend(mut buf, pw, ph, ix, iy - 4i64, C_WHITE, 0.65 * spark)
+            px_blend(mut buf, pw, ph, ix, iy + 4i64, C_WHITE, 0.65 * spark)
+        }
+    }
+
+    // Pulsing coral food orb.
+    if g.phase != Phase.Menu && g.phase != Phase.GameOver {
+        let fx = cell_px_x(g.food.x)
+        let fy = cell_px_y(g.food.y)
+        let pulse = 0.5 + 0.5 * std.f64.sin(anim / 150.0)
+        let radius = 1.86 + 0.20 * pulse
+        let strength = 0.40 + 0.16 * pulse
+        draw_orb(mut buf, pw, ph, fx, fy, radius, C_FOOD_CORE, C_FOOD, C_FOOD_GLOW, strength)
+        // Tiny orbiting sparkle dot.
+        let ang = anim / 420.0
+        let sx = fx + std.f64.cos(ang) * 3.2
+        let sy = fy + std.f64.sin(ang) * 3.2
+        px_blend(mut buf, pw, ph, std.f64.floor(sx).to_i64(), std.f64.floor(sy).to_i64(), C_FOOD_CORE, 0.55 + 0.35 * pulse)
+    }
+
+    // Snake: interpolated, glowing, tail-to-head shaded capsules.
+    let n = g.body.len()
+    if n > 0u64 {
+        let t = g.interp()
+        let dead = g.phase == Phase.Dying || g.phase == Phase.GameOver
+        let pts = Vec.with_capacity<(f64, f64)>(n)
+        for i in 0..n {
+            let bc = g.body[i]
+            let cx = cell_px_x(bc.x)
+            let cy = cell_px_y(bc.y)
+            let px = cx
+            let py = cy
+            if i < g.prev.len() {
+                let pc = g.prev[i]
+                let dx = bc.x - pc.x
+                let dy = bc.y - pc.y
+                if dx >= -1i64 && dx <= 1i64 && dy >= -1i64 && dy <= 1i64 {
+                    let ox = cell_px_x(pc.x)
+                    let oy = cell_px_y(pc.y)
+                    px = ox + (cx - ox) * t
+                    py = oy + (cy - oy) * t
+                }
+            }
+            pts.push((px, py))
+        }
+
+        // Soft colored glow behind the whole snake.
+        for i in 0..n {
+            let (gx, gy) = pts[i]
+            let col = snake_color(i, n, dead)
+            let strength = if i == 0u64 { if dead { 0.20 } else { 0.32 } } else { if dead { 0.07 } else { 0.11 } }
+            draw_glow(mut buf, pw, ph, gx, gy, 4.0, col, strength)
+        }
+
+        // Main body, drawn from tail to head so the head is crisp on top.
+        for step in 0..n {
+            let idx = n - 1u64 - step
+            let (cx, cy) = pts[idx]
+            let col = snake_color(idx, n, dead)
+            if idx > 0u64 {
+                let (hx, hy) = pts[idx - 1u64]
+                let ddx = hx - cx
+                let ddy = hy - cy
+                let dist = std.f64.sqrt(ddx * ddx + ddy * ddy)
+                if dist <= 3.2 {
+                    let other = snake_color(idx - 1u64, n, dead)
+                    let link_col = pix_mix(col, other, 0.5)
+                    let link_r = if idx == 1u64 { 1.40 } else { 1.30 }
+                    draw_capsule(mut buf, pw, ph, cx, cy, hx, hy, link_r, link_col, 1.0)
+                }
+            }
+            let r = if idx == 0u64 { 1.66 } else { 1.32 }
+            draw_ball(mut buf, pw, ph, cx, cy, r, col, 1.0)
+        }
+
+        // Expressive eyes on the living head, aligned with the travel direction.
+        if !dead {
+            let (hx, hy) = pts[0u64]
+            let dx = g.dir.dx().to_f64()
+            let dy = g.dir.dy().to_f64()
+            let px = -dy
+            let py = dx
+            let fwd = 0.42
+            let side = 0.80
+            let e1x = hx + dx * fwd + px * side
+            let e1y = hy + dy * fwd + py * side
+            let e2x = hx + dx * fwd - px * side
+            let e2y = hy + dy * fwd - py * side
+            draw_ball(mut buf, pw, ph, e1x, e1y, 0.70, 0x071120, 1.0)
+            draw_ball(mut buf, pw, ph, e2x, e2y, 0.70, 0x071120, 1.0)
+        }
+    }
+
+    // Spark particles.
+    for i in 0..app.fx.particles.len() {
+        let p = app.fx.particles[i]
+        let frac = fclamp(p.life_ms.to_f64() / p.max_ms.to_f64(), 0.0, 1.0)
+        let alpha = fclamp(frac * 1.35, 0.0, 1.0)
+        let r = p.size.to_f64() * (0.55 + 0.45 * frac)
+        draw_ball(mut buf, pw, ph, p.x, p.y, r, p.color, alpha)
+    }
+
+    buf
+}
+
+pub fn paint_board_scene(app: App, mut g: terminal.Grid, bx: u64, by: u64, view_w: u64, view_h: u64, off_x: i64, off_y: i64) {
+    let buf = build_board_buffer(app)
+    let g0 = app.game
+    blit_pixels(mut g, bx, by, view_w, view_h, buf, g0.w * 2u64, g0.h * 2u64, off_x, off_y, 0x070E1B)
+}
+
+pub fn menu_hash(n: u64) -> f64 {
+    let x = std.u64.wrapping_mul(n, 0x9E3779B97F4A7C15u64)
+    x = x ^ (x >> 30u64)
+    x = std.u64.wrapping_mul(x, 0xBF58476D1CE4E5B9u64)
+    x = x ^ (x >> 27u64)
+    x = std.u64.wrapping_mul(x, 0x94D049BB133111EBu64)
+    let b = (x ^ (x >> 31u64)) >> 11u64
+    b.to_f64() / 9007199254740992.0
+}
+
+/// Full-screen animated pixel backdrop for the title screen.
+pub fn paint_menu_background(app: App, mut g: terminal.Grid, cols: u64, rows: u64) {
+    let bw = cols
+    let bh = rows * 2u64
+    if bw == 0u64 || bh == 0u64 { return }
+
+    let buf = Vec.with_capacity<u32>(bw * bh)
+    let tsec = app.anim_ms.to_f64() / 1000.0
+    let wf = bw.to_f64()
+    let hf = bh.to_f64()
+
+    // Static nebula glows keep the half-block backdrop stable between frames, so the
+    // terminal diff encoder only sends changing stars and pulses instead of the whole screen.
+    let c1x = wf * 0.18
+    let c1y = hf * 1.12
+    let c2x = wf * 0.84
+    let c2y = hf * 0.16
+    let r1 = wf * 0.55
+    let r2 = wf * 0.48
+    let r1_2 = r1 * r1
+    let r2_2 = r2 * r2
+
+    for y in 0..bh {
+        let fy = y.to_f64() + 0.5
+        let v = fy / hf
+        let base = pix_mix(0x060A15, 0x0B1024, v)
+        let dy1 = fy - c1y
+        let dy1_2 = dy1 * dy1
+        let dy2 = fy - c2y
+        let dy2_2 = dy2 * dy2
+        for x in 0..bw {
+            let fx = x.to_f64() + 0.5
+            let c = base
+            let dx1 = fx - c1x
+            let d1_2 = dx1 * dx1 + dy1_2
+            if d1_2 < r1_2 {
+                let k = 1.0 - std.f64.sqrt(d1_2) / r1
+                c = pix_mix(c, 0x8A1F4A, k * k * 0.34)
+            }
+            let dx2 = fx - c2x
+            let d2_2 = dx2 * dx2 + dy2_2
+            if d2_2 < r2_2 {
+                let k = 1.0 - std.f64.sqrt(d2_2) / r2
+                c = pix_mix(c, 0x17406A, k * k * 0.28)
+            }
+            buf.push(c)
+        }
+    }
+
+    // Twinkling stars scattered deterministically.
+    for i in 0..36u64 {
+        let sx = (menu_hash(i * 3u64 + 1u64) * bw.to_f64()).to_i64()
+        let sy = (menu_hash(i * 3u64 + 2u64) * bh.to_f64()).to_i64()
+        let phase = menu_hash(i * 3u64 + 3u64) * 2.0 * PI
+        let speed = 0.9 + menu_hash(i * 5u64 + 11u64) * 1.8
+        let raw_tw = 0.35 + 0.65 * (0.5 + 0.5 * std.f64.sin(tsec * speed + phase))
+        // Quantized brightness: stars only dirty their cells a few times per second, keeping
+        // idle menu traffic tiny while still feeling alive.
+        let tw = (raw_tw * 6.0 + 0.5).to_u64().to_f64() / 6.0
+        let col = if i % 5u64 == 0u64 { C_MINT_HI } else if i % 7u64 == 0u64 { C_GOLD_HI } else { 0xC7D6FF }
+        px_blend(mut buf, bw, bh, sx, sy, col, tw * 0.7)
+        if i % 4u64 == 0u64 {
+            px_blend(mut buf, bw, bh, sx, sy + 1i64, col, tw * 0.32)
+        }
+    }
+
+    blit_pixels(mut g, 0u64, 0u64, cols, rows, buf, bw, bh, 0i64, 0i64, C_BG)
+}

@@ -1,0 +1,372 @@
+namespace bloody_snake
+
+fn c(x: i64, y: i64) -> Cell {
+    Cell { x, y }
+}
+
+fn set_snake(mut g: Game, move body: Vec<Cell>, dir: Dir, food: Cell) {
+    g.body = body
+    g.prev = g.body.clone()
+    g.dir = dir
+    g.next_dir = Option<Dir>.None
+    g.next2_dir = Option<Dir>.None
+    g.food = food
+    g.bonus = Option<Cell>.None
+    g.bonus_ms = 0u64
+    g.phase = .Playing
+    g.acc_ms = 0u64
+    g.countdown_ms = 0u64
+    g.dying_ms = 0u64
+}
+
+fn straight_game(w: u64, h: u64, mode: Mode) -> Game {
+    let g = Game.new(w, h, mode, 42u64, 0u64, 0u64)
+    let y = 2i64
+    let body = [c(6, y), c(5, y), c(4, y), c(3, y)].to_vec()
+    set_snake(mut g, move body, .Right, c(0, 0))
+    g
+}
+
+test "countdown reaches playing exactly and keeps leftover time" {
+    let g = Game.new(28u64, 16u64, Mode.Classic, 7u64, 0u64, 0u64)
+    assert g.phase == Phase.Countdown
+    assert g.countdown_ms == COUNTDOWN_MS
+    assert g.countdown_number() == 3u64
+
+    g.update(400u64)
+    assert g.countdown_ms == 800u64
+    assert g.countdown_number() == 2u64
+    g.update(400u64)
+    assert g.countdown_number() == 1u64
+    g.update(399u64)
+    assert g.phase == Phase.Countdown
+    assert g.countdown_ms == 1u64
+
+    g.update(1u64 + 30u64)
+    assert g.phase == Phase.Playing
+    assert g.countdown_ms == 0u64
+    assert g.acc_ms == 30u64
+    assert g.countdown_number() == 0u64
+}
+
+test "a logical tick moves the snake and keeps the old pose for interpolation" {
+    let g = straight_game(12u64, 6u64, Mode.Classic)
+    let old_head = g.body[0u64]
+    g.update(150u64)
+    assert g.phase == Phase.Playing
+    assert g.body.len() == 4u64
+    assert g.body[0u64] == c(old_head.x + 1i64, old_head.y)
+    assert g.body[1u64] == old_head
+    assert g.prev[0u64] == old_head
+    assert g.prev[1u64] == c(old_head.x - 1i64, old_head.y)
+    assert g.acc_ms == 0u64
+    assert g.interp() == 0.0
+    g.update(75u64)
+    assert g.acc_ms == 75u64
+    assert g.interp() == 0.5
+}
+
+test "turns are buffered, reversals ignored and at most two queued" {
+    let g = straight_game(20u64, 12u64, Mode.Classic)
+    g.queue_dir(.Left)
+    assert g.next_dir is Option.None
+    g.queue_dir(.Right)
+    assert g.next_dir is Option.None
+    g.queue_dir(.Up)
+    g.queue_dir(.Down)
+    assert g.next_dir == Option.Some(Dir.Up)
+    assert g.next2_dir is Option.None
+    g.queue_dir(.Up)
+    assert g.next2_dir is Option.None
+    g.queue_dir(.Left)
+    assert g.next2_dir == Option.Some(Dir.Left)
+    g.queue_dir(.Down)
+    assert g.next2_dir == Option.Some(Dir.Left)
+
+    let (x0, y0) = (g.body[0u64].x, g.body[0u64].y)
+    g.update(g.tick_ms)
+    assert g.dir == Dir.Up
+    assert g.body[0u64] == c(x0, y0 - 1i64)
+    assert g.next_dir == Option.Some(Dir.Left)
+    assert g.next2_dir is Option.None
+    g.update(g.tick_ms)
+    assert g.dir == Dir.Left
+    assert g.body[0u64] == c(x0 - 1i64, y0 - 1i64)
+}
+
+test "classic walls kill, portal wraps around" {
+    let classic = straight_game(8u64, 6u64, Mode.Classic)
+    let body = [c(7, 2), c(6, 2), c(5, 2), c(4, 2)].to_vec()
+    set_snake(mut classic, move body, .Right, c(0, 0))
+    classic.update(150u64)
+    assert classic.phase == Phase.Dying
+    assert classic.cause == Cause.Wall
+    assert classic.dying_ms == 0u64
+    classic.update(DYING_MS - 1u64)
+    assert classic.phase == Phase.Dying
+    classic.update(1u64)
+    assert classic.phase == Phase.GameOver
+
+    let portal = straight_game(8u64, 6u64, Mode.Portal)
+    let body2 = [c(7, 2), c(6, 2), c(5, 2), c(4, 2)].to_vec()
+    set_snake(mut portal, move body2, .Right, c(0, 0))
+    portal.update(150u64)
+    assert portal.phase == Phase.Playing
+    assert portal.body[0u64] == c(0, 2)
+    assert portal.body[1u64] == c(7, 2)
+    assert portal.prev[0u64] == c(7, 2)
+}
+
+test "portal wraps vertically too" {
+    let g = straight_game(10u64, 6u64, Mode.Portal)
+    let body = [c(4, 0), c(4, 1), c(4, 2), c(4, 3)].to_vec()
+    set_snake(mut g, move body, .Up, c(8, 4))
+    g.update(150u64)
+    assert g.phase == Phase.Playing
+    assert g.body[0u64] == c(4, 5)
+}
+
+test "self collision kills, moving onto the vacating tail does not" {
+    let hit = straight_game(10u64, 8u64, Mode.Classic)
+    let coil = [c(2, 2), c(2, 3), c(3, 3), c(3, 2), c(3, 1)].to_vec()
+    set_snake(mut hit, move coil, .Right, c(9, 7))
+    hit.update(150u64)
+    assert hit.phase == Phase.Dying
+    assert hit.cause == Cause.SelfHit
+
+    let ok = straight_game(10u64, 8u64, Mode.Classic)
+    let loop_body = [c(2, 2), c(2, 1), c(3, 1), c(3, 2)].to_vec()
+    set_snake(mut ok, move loop_body, .Right, c(9, 7))
+    ok.update(150u64)
+    assert ok.phase == Phase.Playing
+    assert ok.body[0u64] == c(3, 2)
+    assert ok.body[1u64] == c(2, 2)
+    assert ok.body[3u64] == c(3, 1)
+    assert ok.body.len() == 4u64
+}
+
+test "eating grows, scores, speeds up and tracks the record" {
+    let g = straight_game(14u64, 6u64, Mode.Classic)
+    g.best_classic = 25u64
+    let head = g.body[0u64]
+    g.food = c(head.x + 1i64, head.y)
+    g.update(150u64)
+    assert g.phase == Phase.Playing
+    assert g.body.len() == 5u64
+    assert g.score == 10u64
+    assert g.foods == 1u64
+    assert g.combo == 1u64
+    assert g.combo_ms == COMBO_WINDOW_MS
+    assert g.tick_ms == START_TICK_MS - TICK_STEP_MS
+    assert g.new_record == false
+    assert g.best_classic == 25u64
+    assert g.food != g.body[0u64]
+    assert g.food != g.body[1u64]
+    assert g.food != g.body[4u64]
+    assert g.prev.len() == 5u64
+
+    let g2 = straight_game(14u64, 6u64, Mode.Classic)
+    let head2 = g2.body[0u64]
+    g2.food = c(head2.x + 1i64, head2.y)
+    g2.update(150u64)
+    assert g2.new_record
+    assert g2.best_classic == 10u64
+    assert g2.best_portal == 0u64
+}
+
+test "combo multiplies consecutive food and caps at five" {
+    let g = straight_game(30u64, 6u64, Mode.Classic)
+    for expected_combo in 1..=5u64 {
+        let head = g.body[0u64]
+        g.food = c(head.x + 1i64, head.y)
+        g.update(g.tick_ms)
+        assert g.phase == Phase.Playing
+        assert g.combo == expected_combo
+    }
+    assert g.score == 10u64 + 20u64 + 30u64 + 40u64 + 50u64
+    assert g.foods == 5u64
+    // Sixth food within the window keeps the x5 cap.
+    let head = g.body[0u64]
+    g.food = c(head.x + 1i64, head.y)
+    g.update(g.tick_ms)
+    assert g.combo == 5u64
+    assert g.score == 200u64
+}
+
+test "combo expires and drops back to one" {
+    let g = straight_game(30u64, 6u64, Mode.Classic)
+    g.combo = 4u64
+    g.combo_ms = 100u64
+    g.acc_ms = 0u64
+    g.update(99u64)
+    assert g.combo == 4u64
+    assert g.combo_ms == 1u64
+    g.update(1u64)
+    assert g.combo == 1u64
+    assert g.combo_ms == 0u64
+    assert !g.combo_active()
+}
+
+test "speed is clamped at the minimum" {
+    let g = straight_game(40u64, 6u64, Mode.Classic)
+    g.tick_ms = 66u64
+    g.acc_ms = 0u64
+    let head = g.body[0u64]
+    g.food = c(head.x + 1i64, head.y)
+    g.update(66u64)
+    assert g.tick_ms == MIN_TICK_MS
+    g.acc_ms = 0u64
+    let head2 = g.body[0u64]
+    g.food = c(head2.x + 1i64, head2.y)
+    g.update(MIN_TICK_MS)
+    assert g.tick_ms == MIN_TICK_MS
+    assert g.phase == Phase.Playing
+}
+
+test "every fifth food spawns a timed bonus worth 50 times combo" {
+    let g = straight_game(20u64, 6u64, Mode.Classic)
+    g.foods = 4u64
+    g.combo = 2u64
+    g.combo_ms = 1000u64
+    let head = g.body[0u64]
+    g.food = c(head.x + 1i64, head.y)
+    g.update(g.tick_ms)
+    assert g.foods == 5u64
+    assert g.combo == 3u64
+    assert g.bonus is .Some(_)
+    assert g.bonus_ms == BONUS_TTL_MS
+    assert g.bonus_cell() != g.food
+    assert g.bonus_cell() != g.body[0u64]
+    let score_before = g.score
+
+    // Place the bonus directly ahead and eat it on the next tick.
+    let h2 = g.body[0u64]
+    g.bonus = .Some(c(h2.x + 1i64, h2.y))
+    g.bonus_ms = BONUS_TTL_MS
+    g.food = c(19, 5)
+    let len_before = g.body.len()
+    let foods_before = g.foods
+    let tick_before = g.tick_ms
+    g.combo_ms = 1000u64
+    g.update(g.tick_ms)
+    assert g.phase == Phase.Playing
+    assert g.score == score_before + 50u64 * 3u64
+    assert g.bonus is Option.None
+    assert g.bonus_ms == 0u64
+    assert g.foods == foods_before
+    assert g.body.len() == len_before + 1u64
+    assert g.tick_ms == tick_before
+    assert g.combo_ms == COMBO_WINDOW_MS
+}
+
+test "bonus expires after its time to live" {
+    let g = straight_game(20u64, 8u64, Mode.Classic)
+    g.bonus = .Some(c(15, 5))
+    g.bonus_ms = 100u64
+    g.acc_ms = 0u64
+    g.update(99u64)
+    assert g.bonus is .Some(_)
+    assert g.bonus_ms == 1u64
+    g.update(1u64)
+    assert g.bonus is Option.None
+    assert g.bonus_ms == 0u64
+    assert !g.bonus_active()
+}
+
+test "pause freezes ticks, timers and phases" {
+    let g = straight_game(20u64, 8u64, Mode.Classic)
+    g.toggle_pause()
+    assert g.phase == Phase.Paused
+    let head = g.body[0u64]
+    g.combo = 3u64
+    g.combo_ms = 50u64
+    g.update(5000u64)
+    assert g.phase == Phase.Paused
+    assert g.body[0u64] == head
+    assert g.combo_ms == 50u64
+    assert g.combo == 3u64
+    g.toggle_pause()
+    assert g.phase == Phase.Playing
+    g.update(150u64)
+    assert g.body[0u64] == c(head.x + 1i64, head.y)
+}
+
+test "a full board clears the run instead of hanging" {
+    let g = Game.new(4u64, 1u64, Mode.Classic, 5u64, 0u64, 0u64)
+    assert g.phase == Phase.Dying
+    assert g.cause == Cause.Cleared
+    assert g.dying_ms == 0u64
+    g.update(DYING_MS)
+    assert g.phase == Phase.GameOver
+}
+
+test "food placement is deterministic and never overlaps the snake" {
+    let a = Game.new(12u64, 8u64, Mode.Portal, 1234u64, 0u64, 0u64)
+    let b = Game.new(12u64, 8u64, Mode.Portal, 1234u64, 0u64, 0u64)
+    assert a.food == b.food
+    assert a.rng == b.rng
+    for i in 0..a.body.len() {
+        assert a.food != a.body[i]
+    }
+    a.update(COUNTDOWN_MS)
+    b.update(COUNTDOWN_MS)
+    for step in 0..12u64 {
+        // Keep both runs alive and feed on different schedules; only RNG determinism is checked.
+        let dt = 37u64 + (step % 5u64) * 11u64
+        a.update(dt)
+        b.update(dt)
+        if a.phase == Phase.Playing {
+            assert a.food != a.body[0u64]
+            for i in 0..a.body.len() {
+                assert a.food != a.body[i]
+            }
+        }
+    }
+    if a.phase == Phase.Playing && b.phase == Phase.Playing {
+        assert a.rng == b.rng
+        assert a.food == b.food
+    }
+}
+
+test "menu selection, mode cycle and restart reset state" {
+    let g = Game.menu(120u64, 80u64)
+    assert g.phase == Phase.Menu
+    assert g.mode == Mode.Classic
+    assert g.high_score() == 120u64
+    g.cycle_mode()
+    assert g.mode == Mode.Portal
+    assert g.high_score() == 80u64
+    g.begin_run(99u64)
+    assert g.phase == Phase.Countdown
+    assert g.countdown_ms == COUNTDOWN_MS
+    assert g.body.len() == 4u64
+    assert g.best_classic == 120u64
+    assert g.best_portal == 80u64
+    g.score = 40u64
+    g.back_to_menu()
+    assert g.phase == Phase.Menu
+    assert g.score == 0u64
+    assert g.mode == Mode.Portal
+    assert g.best_portal == 80u64
+    g.begin_run(100u64)
+    g.update(COUNTDOWN_MS + 150u64)
+    assert g.body[0u64].x > 14i64
+    g.begin_run(101u64)
+    assert g.phase == Phase.Countdown
+    assert g.body[0u64].x == 14i64
+    assert g.score == 0u64
+}
+
+test "save data round-trips and damaged text falls back to defaults" {
+    let original = SaveData { best_classic: 420u64, best_portal: 900u64, portal_selected: true }
+    let text = save_encode(original)
+    assert text.contains("best_classic")
+    let decoded = save_decode(text)
+    assert decoded == original
+    let broken = save_decode("{not json")
+    assert broken == SaveData {}
+    let partial = save_decode("{\"best_classic\": 77}")
+    assert partial.best_classic == 77u64
+    assert partial.best_portal == 0u64
+    assert partial.portal_selected == false
+}

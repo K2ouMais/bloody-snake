@@ -1,0 +1,343 @@
+/// Application state: the game model plus visual effects and high-level transitions.
+namespace bloody_snake
+
+pub const FX_NONE: u64 = 0u64
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f64,
+    pub y: f64,
+    pub vx: f64,
+    pub vy: f64,
+    pub gravity: f32,
+    pub life_ms: u64,
+    pub max_ms: u64,
+    pub size: f32,
+    pub color: u32,
+}
+
+pub struct FloatText {
+    pub x: f64,
+    pub y: f64,
+    pub text: str,
+    pub color: u32,
+    pub life_ms: u64,
+    pub max_ms: u64,
+}
+
+pub struct Fx {
+    pub particles: Vec<Particle> = [],
+    pub texts: Vec<FloatText> = [],
+    pub shake_ms: u64 = 0u64,
+    pub shake_max: u64 = 0u64,
+    pub flash_ms: u64 = 0u64,
+    pub flash_max: u64 = 0u64,
+    pub rng: u64 = 0x243F6A8885A308D3u64,
+}
+
+pub struct App {
+    pub game: Game = Game {},
+    pub fx: Fx = Fx {},
+    pub anim_ms: u64 = 0u64,
+    pub quit: bool = false,
+    pub paused_by_focus: bool = false,
+    pub save_dirty: bool = false,
+    pub seed: u64 = 1u64,
+    pub term_cols: u64 = 100u64,
+    pub term_rows: u64 = 30u64,
+}
+
+pub fn App.new(best_classic: u64, best_portal: u64, portal_selected: bool) -> App {
+    let g = Game.menu(best_classic, best_portal)
+    if portal_selected { g.mode = Mode.Portal }
+    App {
+        game: g,
+        fx: Fx { rng: 0x243F6A8885A308D3u64 },
+        anim_ms: 0u64,
+        quit: false,
+        paused_by_focus: false,
+        save_dirty: false,
+        seed: 1u64,
+        term_cols: 100u64,
+        term_rows: 30u64,
+    }
+}
+
+pub fn App.start_run(mut app: App, seed: u64) {
+    let lay = compute_layout(app.term_cols, app.term_rows)
+    if !lay.ok { return }
+    app.game = Game.new(lay.board_w, lay.board_h, app.game.mode, seed, app.game.best_classic, app.game.best_portal)
+    app.fx.clear()
+    app.paused_by_focus = false
+}
+
+pub fn App.restart(mut app: App, seed: u64) {
+    let lay = compute_layout(app.term_cols, app.term_rows)
+    if !lay.ok { return }
+    app.game = Game.new(lay.board_w, lay.board_h, app.game.mode, seed, app.game.best_classic, app.game.best_portal)
+    app.fx.clear()
+    app.paused_by_focus = false
+}
+
+pub fn App.to_menu(mut app: App) {
+    app.game.back_to_menu()
+    let lay = compute_layout(app.term_cols, app.term_rows)
+    if lay.ok {
+        app.game.w = lay.board_w
+        app.game.h = lay.board_h
+    }
+    app.fx.clear()
+    app.paused_by_focus = false
+    app.save_dirty = true
+}
+
+priv fn entities_fit(g: Game, w: u64, h: u64) -> bool {
+    let wm = w.to_i64()
+    let hm = h.to_i64()
+    if g.food.x < 0i64 || g.food.x >= wm || g.food.y < 0i64 || g.food.y >= hm { return false }
+    if g.bonus is .Some(b) {
+        if b.x < 0i64 || b.x >= wm || b.y < 0i64 || b.y >= hm { return false }
+    }
+    for i in 0..g.body.len() {
+        let c = g.body[i]
+        if c.x < 0i64 || c.x >= wm || c.y < 0i64 || c.y >= hm { return false }
+    }
+    true
+}
+
+/// Reacts to the current terminal size. Growing (or shrinking while every entity still fits)
+/// resizes the live field in place; a shrink that would cut through the snake cleanly restarts
+/// the run on the new board. Menus and finished runs simply adopt the new dimensions.
+pub fn App.set_terminal(mut app: App, cols: u64, rows: u64) {
+    app.term_cols = cols
+    app.term_rows = rows
+    let lay = compute_layout(cols, rows)
+    if !lay.ok { return }
+    let nw = lay.board_w
+    let nh = lay.board_h
+    let phase = app.game.phase
+    if app.game.w == nw && app.game.h == nh { return }
+    if phase == Phase.Menu {
+        app.game.w = nw
+        app.game.h = nh
+        return
+    }
+    if phase == Phase.Dying || phase == Phase.GameOver {
+        // The run is over; adopt the new bounds so redraws and the next restart fit perfectly.
+        app.game.w = nw
+        app.game.h = nh
+        return
+    }
+    if entities_fit(app.game, nw, nh) {
+        app.game.w = nw
+        app.game.h = nh
+        return
+    }
+    app.seed += 1u64
+    let salt = std.u64.wrapping_mul(app.seed, 0x9E3779B97F4A7C15u64)
+    let dims = ((nw & 0xffffu64) << 32u64) | (nh & 0xffffu64)
+    app.game = Game.new(nw, nh, app.game.mode, salt ^ dims, app.game.best_classic, app.game.best_portal)
+    app.fx.clear()
+    app.paused_by_focus = false
+}
+
+pub fn App.cycle_mode(mut app: App) {
+    if app.game.phase == Phase.Menu {
+        app.game.cycle_mode()
+        app.save_dirty = true
+    }
+}
+
+pub fn App.toggle_pause(mut app: App) {
+    app.game.toggle_pause()
+    app.paused_by_focus = false
+}
+
+/// Pauses a running game when the terminal loses focus; does nothing otherwise.
+pub fn App.focus_lost(mut app: App) {
+    if app.game.phase == Phase.Playing {
+        app.game.toggle_pause()
+        app.paused_by_focus = app.game.phase == Phase.Paused
+    }
+}
+
+pub fn App.advance(mut app: App, dt_ms: u64) {
+    app.anim_ms += dt_ms
+
+    let phase0 = app.game.phase
+    if phase0 == Phase.Paused { return }
+    app.fx.update(dt_ms)
+    if phase0 == Phase.Menu || phase0 == Phase.GameOver { return }
+
+    let score0 = app.game.score
+    let foods0 = app.game.foods
+    let food0 = app.game.food
+    let bonus_on0 = app.game.bonus_active()
+    let bonus_cell0 = app.game.bonus_cell()
+    let bonus_ms0 = app.game.bonus_ms
+    let head0 = app.game.body[0u64]
+
+    app.game.update(dt_ms)
+    let phase1 = app.game.phase
+
+    if app.game.foods > foods0 {
+        let points = app.game.score - score0
+        let cx = cell_px_x(food0.x)
+        let cy = cell_px_y(food0.y)
+        let palette = [C_FOOD, C_FOOD_CORE, C_GOLD, C_MINT]
+        app.fx.spawn_burst(cx, cy, 14u64, palette, 12.0, 46.0, 300u64, 620u64, 26.0)
+        app.fx.spawn_text(cx - 2.0, cy - 2.0, "+${points}", C_MINT_HI, 760u64)
+        app.fx.set_flash(130u64)
+        app.fx.set_shake(70u64)
+        if app.game.new_record { app.save_dirty = true }
+    } else if bonus_on0 && !app.game.bonus_active() && app.game.score > score0 {
+        let points = app.game.score - score0
+        let bx = cell_px_x(bonus_cell0.x)
+        let by = cell_px_y(bonus_cell0.y)
+        let palette = [C_GOLD, C_GOLD_HI, C_ORANGE, C_WHITE]
+        app.fx.spawn_burst(bx, by, 24u64, palette, 18.0, 58.0, 380u64, 760u64, 22.0)
+        app.fx.spawn_text(bx - 3.0, by - 2.0, "+${points}", C_GOLD_HI, 900u64)
+        app.fx.set_flash(220u64)
+        app.fx.set_shake(110u64)
+        if app.game.new_record { app.save_dirty = true }
+    } else if bonus_on0 && !app.game.bonus_active() && bonus_ms0 > 0u64 {
+        let bx = cell_px_x(bonus_cell0.x)
+        let by = cell_px_y(bonus_cell0.y)
+        let palette = [C_GOLD, C_DIM, C_ORANGE, C_GOLD_HI]
+        app.fx.spawn_burst(bx, by, 6u64, palette, 5.0, 20.0, 220u64, 400u64, 16.0)
+    }
+
+    if phase0 != Phase.Dying && phase1 == Phase.Dying {
+        let hx = cell_px_x(head0.x)
+        let hy = cell_px_y(head0.y)
+        if app.game.cause == Cause.Cleared {
+            let palette = [C_GOLD, C_GOLD_HI, C_MINT, C_WHITE]
+            app.fx.spawn_burst(hx, hy, 42u64, palette, 20.0, 64.0, 420u64, 900u64, 14.0)
+            app.fx.set_flash(280u64)
+            app.fx.set_shake(220u64)
+        } else {
+            let palette = [C_DANGER, C_FOOD, C_CORAL, C_MINT]
+            app.fx.spawn_burst(hx, hy, 30u64, palette, 16.0, 56.0, 380u64, 820u64, 34.0)
+            app.fx.set_flash(190u64)
+            app.fx.set_shake(420u64)
+        }
+    }
+
+    if phase0 != Phase.GameOver && phase1 == Phase.GameOver {
+        app.save_dirty = true
+    }
+}
+
+pub fn cell_px_x(x: i64) -> f64 { x.to_f64() * 2.0 + 1.0 }
+pub fn cell_px_y(y: i64) -> f64 { y.to_f64() * 2.0 + 1.0 }
+
+pub fn Fx.clear(mut fx: Fx) {
+    fx.particles.clear()
+    fx.texts.clear()
+    fx.shake_ms = 0u64
+    fx.shake_max = 0u64
+    fx.flash_ms = 0u64
+    fx.flash_max = 0u64
+}
+
+pub fn Fx.set_shake(mut fx: Fx, ms: u64) {
+    if ms > fx.shake_ms {
+        fx.shake_ms = ms
+        fx.shake_max = ms
+    }
+}
+
+pub fn Fx.set_flash(mut fx: Fx, ms: u64) {
+    if ms > fx.flash_ms {
+        fx.flash_ms = ms
+        fx.flash_max = ms
+    }
+}
+
+pub fn Fx.next_unit(mut fx: Fx) -> f64 {
+    let x0 = fx.rng
+    let x1 = x0 ^ (x0 >> 12u64)
+    let x2 = x1 ^ (x1 << 25u64)
+    let x3 = x2 ^ (x2 >> 27u64)
+    fx.rng = x3
+    let bits = x3 >> 11u64
+    bits.to_f64() / 9007199254740992.0
+}
+
+pub fn Fx.spawn_text(mut fx: Fx, x: f64, y: f64, text: str, color: u32, life_ms: u64) {
+    fx.texts.push(FloatText {
+        x,
+        y,
+        text: text.clone(),
+        color,
+        life_ms,
+        max_ms: life_ms,
+    })
+}
+
+pub fn Fx.spawn_burst(mut fx: Fx, x: f64, y: f64, count: u64, palette: [u32; 4], speed_min: f64, speed_max: f64, life_min: u64, life_max: u64, gravity: f64) {
+    let n = if count == 0u64 { 1u64 } else { count }
+    for i in 0..n {
+        let jitter = fx.next_unit() * 0.7
+        let ang = 2.0 * PI * (i.to_f64() + jitter) / n.to_f64()
+        let speed = speed_min + fx.next_unit() * (speed_max - speed_min)
+        let pick = (fx.next_unit() * 4.0).to_u64() % 4u64
+        let color = palette[pick]
+        let life = life_min + (fx.next_unit() * (life_max - life_min).to_f64()).to_u64()
+        let size = 0.55 + fx.next_unit() * 0.85
+        fx.particles.push(Particle {
+            x,
+            y,
+            vx: std.f64.cos(ang) * speed,
+            vy: std.f64.sin(ang) * speed - 4.0,
+            gravity: gravity.to_f32(),
+            life_ms: life,
+            max_ms: life,
+            size: size.to_f32(),
+            color,
+        })
+    }
+}
+
+pub fn Fx.update(mut fx: Fx, dt_ms: u64) {
+    if fx.shake_ms > 0u64 {
+        fx.shake_ms = if dt_ms >= fx.shake_ms { 0u64 } else { fx.shake_ms - dt_ms }
+    }
+    if fx.flash_ms > 0u64 {
+        fx.flash_ms = if dt_ms >= fx.flash_ms { 0u64 } else { fx.flash_ms - dt_ms }
+    }
+
+    let dt = dt_ms.to_f64() / 1000.0
+    let w = 0u64
+    for i in 0..fx.particles.len() {
+        let p = fx.particles[i]
+        if p.life_ms > dt_ms {
+            let moved = Particle {
+                x: p.x + p.vx * dt,
+                y: p.y + p.vy * dt,
+                vx: p.vx,
+                vy: p.vy + p.gravity.to_f64() * dt,
+                gravity: p.gravity,
+                life_ms: p.life_ms - dt_ms,
+                max_ms: p.max_ms,
+                size: p.size,
+                color: p.color,
+            }
+            fx.particles[w] = moved
+            w += 1u64
+        }
+    }
+    fx.particles.truncate(w)
+
+    let i = 0u64
+    while i < fx.texts.len() {
+        let life = fx.texts[i].life_ms
+        if life <= dt_ms {
+            let _ = fx.texts.try_remove(i)
+        } else {
+            fx.texts[i].life_ms = life - dt_ms
+            fx.texts[i].y = fx.texts[i].y - 3.5 * dt
+            i += 1u64
+        }
+    }
+}

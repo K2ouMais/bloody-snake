@@ -1,0 +1,568 @@
+/// Pure game rules for Bloody Snake: deterministic, terminal-free and fully testable.
+namespace bloody_snake
+
+pub const BOARD_W: u64 = 28u64
+pub const BOARD_H: u64 = 16u64
+pub const START_TICK_MS: u64 = 150u64
+pub const MIN_TICK_MS: u64 = 62u64
+pub const TICK_STEP_MS: u64 = 4u64
+pub const COMBO_WINDOW_MS: u64 = 4500u64
+pub const COMBO_MAX: u64 = 5u64
+pub const BONUS_EVERY: u64 = 5u64
+pub const BONUS_TTL_MS: u64 = 7000u64
+pub const COUNTDOWN_MS: u64 = 1200u64
+pub const COUNTDOWN_STEP_MS: u64 = 400u64
+pub const DYING_MS: u64 = 700u64
+pub const BONUS_POINTS: u64 = 50u64
+pub const FOOD_POINTS: u64 = 10u64
+
+@derive(Copy, Eq, Hash)
+pub struct Cell {
+    pub x: i64,
+    pub y: i64,
+}
+
+@derive(Copy, Eq)
+pub enum Dir {
+    Up,
+    Right,
+    Down,
+    Left,
+}
+
+pub fn Dir.dx(d: Dir) -> i64 {
+    match d {
+        .Left => -1i64,
+        .Right => 1i64,
+        .Up | .Down => 0i64,
+    }
+}
+
+pub fn Dir.dy(d: Dir) -> i64 {
+    match d {
+        .Up => -1i64,
+        .Down => 1i64,
+        .Left | .Right => 0i64,
+    }
+}
+
+pub fn Dir.opposite(d: Dir) -> Dir {
+    match d {
+        .Up => .Down,
+        .Right => .Left,
+        .Down => .Up,
+        .Left => .Right,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Classic,
+    Portal,
+}
+
+pub fn Mode.title(m: Mode) -> str {
+    match m {
+        .Classic => "KLASSISCH",
+        .Portal => "PORTAL",
+    }
+}
+
+pub fn Mode.tagline(m: Mode) -> str {
+    match m {
+        .Classic => "Wände töten. Kein Ausweg.",
+        .Portal => "Ränder werden zu Tunneln.",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Menu,
+    Countdown,
+    Playing,
+    Paused,
+    Dying,
+    GameOver,
+}
+
+@derive(Copy, Eq)
+pub enum Cause {
+    Wall,
+    SelfHit,
+    Cleared,
+}
+
+pub fn Cause.title(c: Cause) -> str {
+    match c {
+        .Wall => "Wand getroffen",
+        .SelfHit => "In den eigenen Schwanz gebissen",
+        .Cleared => "Spielfeld komplett gefüllt",
+    }
+}
+
+pub struct Game {
+    pub phase: Phase = .Menu,
+    pub mode: Mode = .Classic,
+    pub w: u64 = BOARD_W,
+    pub h: u64 = BOARD_H,
+    pub body: Vec<Cell> = [],
+    pub prev: Vec<Cell> = [],
+    pub dir: Dir = .Right,
+    pub next_dir: Option<Dir> = Option<Dir>.None,
+    pub next2_dir: Option<Dir> = Option<Dir>.None,
+    pub food: Cell = Cell { x: 0i64, y: 0i64 },
+    pub bonus: Option<Cell> = Option<Cell>.None,
+    pub bonus_ms: u64 = 0u64,
+    pub score: u64 = 0u64,
+    pub best_classic: u64 = 0u64,
+    pub best_portal: u64 = 0u64,
+    pub new_record: bool = false,
+    pub combo: u64 = 1u64,
+    pub combo_ms: u64 = 0u64,
+    pub foods: u64 = 0u64,
+    pub tick_ms: u64 = START_TICK_MS,
+    pub acc_ms: u64 = 0u64,
+    pub countdown_ms: u64 = 0u64,
+    pub dying_ms: u64 = 0u64,
+    pub cause: Cause = .Wall,
+    pub rng: u64 = 0x9E3779B97F4A7C15u64,
+}
+
+/// A fresh main-menu state that remembers the loaded records.
+pub fn Game.menu(best_classic: u64, best_portal: u64) -> Game {
+    Game {
+        phase: .Menu,
+        mode: .Classic,
+        best_classic,
+        best_portal,
+        rng: 0x2545F4914F6CDD1Du64,
+    }
+}
+
+/// A ready-to-run game. The initial phase is the 3-2-1 countdown.
+pub fn Game.new(w: u64, h: u64, mode: Mode, seed: u64, best_classic: u64, best_portal: u64) -> Game {
+    let g = Game {
+        w,
+        h,
+        mode,
+        best_classic,
+        best_portal,
+        rng: normalize_seed(seed),
+    }
+    g.begin_run(seed)
+    g
+}
+
+pub fn Game.high_score(g: Game) -> u64 {
+    if g.mode == Mode.Classic { g.best_classic } else { g.best_portal }
+}
+
+/// Starts a fresh run in the current mode, including countdown and first food.
+pub fn Game.begin_run(mut g: Game, seed: u64) {
+    g.phase = .Countdown
+    g.score = 0u64
+    g.new_record = false
+    g.combo = 1u64
+    g.combo_ms = 0u64
+    g.foods = 0u64
+    g.tick_ms = START_TICK_MS
+    g.acc_ms = 0u64
+    g.countdown_ms = COUNTDOWN_MS
+    g.dying_ms = 0u64
+    g.cause = .Wall
+    g.bonus = Option<Cell>.None
+    g.bonus_ms = 0u64
+    g.next_dir = Option<Dir>.None
+    g.next2_dir = Option<Dir>.None
+    g.dir = .Right
+    let ws = std.u64.wrapping_mul(g.w, 0x9E3779B97F4A7C15u64)
+    let hs = std.u64.wrapping_mul(g.h, 0xBF58476D1CE4E5B9u64)
+    g.rng = normalize_seed(seed ^ ws ^ hs)
+
+    g.body.clear()
+    g.prev.clear()
+    let y = (g.h / 2u64).to_i64()
+    let hx = start_head_x(g.w).to_i64()
+    for i in 0..4u64 {
+        let c = Cell { x: hx - i.to_i64(), y }
+        g.body.push(c)
+        g.prev.push(c)
+    }
+
+    if !g.spawn_food() {
+        g.finish(.Cleared)
+        g.countdown_ms = 0u64
+    }
+}
+
+pub fn Game.back_to_menu(mut g: Game) {
+    g.phase = .Menu
+    g.score = 0u64
+    g.new_record = false
+    g.combo = 1u64
+    g.combo_ms = 0u64
+    g.countdown_ms = 0u64
+    g.dying_ms = 0u64
+    g.bonus = Option<Cell>.None
+    g.bonus_ms = 0u64
+    g.next_dir = Option<Dir>.None
+    g.next2_dir = Option<Dir>.None
+}
+
+pub fn Game.cycle_mode(mut g: Game) {
+    g.mode = if g.mode == Mode.Classic { Mode.Portal } else { Mode.Classic }
+}
+
+pub fn Game.toggle_pause(mut g: Game) {
+    if g.phase == Phase.Playing {
+        g.phase = .Paused
+    } else if g.phase == Phase.Paused {
+        g.phase = .Playing
+    }
+}
+
+/// Queues a turn. Reversals and duplicates against the queued tail are ignored; up to two
+/// inputs are remembered so quick double-turns feel responsive.
+pub fn Game.queue_dir(mut g: Game, d: Dir) {
+    if g.phase != Phase.Playing && g.phase != Phase.Countdown { return }
+    let last = match (g.next2_dir, g.next_dir) {
+        (.Some(v), _) => v,
+        (.None, .Some(v)) => v,
+        (.None, .None) => g.dir,
+    }
+    if d == last || d == last.opposite() { return }
+    if g.next_dir is .None {
+        g.next_dir = .Some(d)
+    } else if g.next2_dir is .None {
+        g.next2_dir = .Some(d)
+    }
+}
+
+/// Advances the simulation by `dt_ms` milliseconds. Pauses and menus do not advance time.
+pub fn Game.update(mut g: Game, dt_ms: u64) {
+    if g.phase == Phase.Menu || g.phase == Phase.GameOver || g.phase == Phase.Paused { return }
+    if g.phase == Phase.Dying {
+        g.dying_ms += dt_ms
+        if g.dying_ms >= DYING_MS { g.phase = .GameOver }
+        return
+    }
+
+    let left = dt_ms
+    if g.phase == Phase.Countdown {
+        if left < g.countdown_ms {
+            g.countdown_ms -= left
+            return
+        }
+        let rest = left - g.countdown_ms
+        g.countdown_ms = 0u64
+        g.phase = .Playing
+        g.acc_ms = 0u64
+        // The countdown ended during this slice. Only the leftover time drives gameplay.
+        g.advance_playing(rest)
+        return
+    }
+    g.advance_playing(left)
+}
+
+priv fn Game.advance_playing(mut g: Game, dt_ms: u64) {
+    if g.phase != Phase.Playing { return }
+    if g.combo_ms > 0u64 {
+        if dt_ms >= g.combo_ms {
+            g.combo_ms = 0u64
+            g.combo = 1u64
+        } else {
+            g.combo_ms -= dt_ms
+        }
+    }
+    if g.bonus is .Some(_) {
+        if dt_ms >= g.bonus_ms {
+            g.bonus = Option<Cell>.None
+            g.bonus_ms = 0u64
+        } else {
+            g.bonus_ms -= dt_ms
+        }
+    }
+
+    g.acc_ms += dt_ms
+    let steps = 0u64
+    while g.phase == Phase.Playing && g.acc_ms >= g.tick_ms && steps < 8u64 {
+        g.acc_ms -= g.tick_ms
+        g.step_tick()
+        steps += 1u64
+    }
+    if g.phase == Phase.Playing && g.acc_ms >= g.tick_ms {
+        g.acc_ms = g.acc_ms % g.tick_ms
+    }
+}
+
+/// Interpolation factor between `prev` and `body` in the range 0..=1.
+pub fn Game.interp(g: Game) -> f64 {
+    if g.phase == Phase.Countdown { return 0.0 }
+    if g.phase == Phase.Dying || g.phase == Phase.GameOver { return 1.0 }
+    let denom = g.tick_ms.to_f64()
+    if denom <= 0.0 { return 1.0 }
+    let t = g.acc_ms.to_f64() / denom
+    if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+}
+
+/// Remaining countdown numeral (3, 2 or 1); 0 outside the countdown.
+pub fn Game.countdown_number(g: Game) -> u64 {
+    if g.phase != Phase.Countdown || g.countdown_ms == 0u64 { return 0u64 }
+    let n = (g.countdown_ms + COUNTDOWN_STEP_MS - 1u64) / COUNTDOWN_STEP_MS
+    if n > 3u64 { 3u64 } else { n }
+}
+
+pub fn Game.combo_active(g: Game) -> bool {
+    g.combo_ms > 0u64 && g.combo > 1u64
+}
+
+pub fn Game.bonus_active(g: Game) -> bool {
+    g.bonus is .Some(_) && g.bonus_ms > 0u64
+}
+
+pub fn Game.bonus_cell(g: Game) -> Cell {
+    match g.bonus {
+        .Some(c) => c,
+        .None => Cell { x: 0i64, y: 0i64 },
+    }
+}
+
+priv fn Game.finish(mut g: Game, cause: Cause) {
+    g.cause = cause
+    g.phase = .Dying
+    g.dying_ms = 0u64
+    g.acc_ms = 0u64
+    g.next_dir = Option<Dir>.None
+    g.next2_dir = Option<Dir>.None
+}
+
+priv fn Game.step_tick(mut g: Game) {
+    // Consume at most one buffered turn per logical step.
+    if g.next_dir is .Some(d) {
+        g.next_dir = g.next2_dir
+        g.next2_dir = Option<Dir>.None
+        g.dir = d
+    }
+
+    let old = g.body.clone()
+    let old_len = old.len()
+    if old_len == 0u64 { return }
+    let head = old[0u64]
+    let nx = head.x + g.dir.dx()
+    let ny = head.y + g.dir.dy()
+
+    if g.mode == Mode.Classic {
+        if nx < 0i64 || ny < 0i64 || nx >= g.w.to_i64() || ny >= g.h.to_i64() {
+            g.finish(.Wall)
+            return
+        }
+    }
+    let new_head = if g.mode == Mode.Portal {
+        Cell { x: wrap_axis(nx, g.w), y: wrap_axis(ny, g.h) }
+    } else {
+        Cell { x: nx, y: ny }
+    }
+
+    let food_hit = new_head == g.food
+    let bonus_hit = match g.bonus {
+        .Some(b) => b == new_head,
+        .None => false,
+    }
+    let grow = food_hit || bonus_hit
+
+    // Moving into the current tail cell is legal when the tail moves away this tick.
+    let check_len = if grow { old_len } else { old_len - 1u64 }
+    for i in 0..check_len {
+        if old[i] == new_head {
+            g.finish(.SelfHit)
+            return
+        }
+    }
+
+    let new_len = if grow { old_len + 1u64 } else { old_len }
+    let new_body = Vec.with_capacity<Cell>(new_len)
+    let new_prev = Vec.with_capacity<Cell>(new_len)
+
+    new_body.push(new_head)
+    if grow {
+        // Existing segments stay where they are; the tail grows by one stationary segment.
+        new_prev.push(old[0u64])
+        for i in 0..old_len {
+            new_body.push(old[i])
+            new_prev.push(old[i])
+        }
+    } else {
+        // Every visible segment glides one cell forward during the next interpolation.
+        for i in 0..old_len {
+            new_prev.push(old[i])
+        }
+        for i in 0..(old_len - 1u64) {
+            new_body.push(old[i])
+        }
+    }
+    g.body = new_body
+    g.prev = new_prev
+
+    if food_hit {
+        g.foods += 1u64
+        if g.combo_ms > 0u64 {
+            if g.combo < COMBO_MAX { g.combo += 1u64 }
+        } else {
+            g.combo = 1u64
+        }
+        g.combo_ms = COMBO_WINDOW_MS
+        g.score += FOOD_POINTS * g.combo
+        g.tick_ms = if g.tick_ms > MIN_TICK_MS + TICK_STEP_MS {
+            g.tick_ms - TICK_STEP_MS
+        } else {
+            MIN_TICK_MS
+        }
+        g.note_score()
+        if !g.spawn_food() {
+            g.finish(.Cleared)
+            return
+        }
+        if g.foods % BONUS_EVERY == 0u64 && g.bonus is .None {
+            let _ = g.spawn_bonus()
+        }
+    }
+
+    if bonus_hit {
+        g.score += BONUS_POINTS * g.combo
+        g.combo_ms = COMBO_WINDOW_MS
+        g.bonus = Option<Cell>.None
+        g.bonus_ms = 0u64
+        g.note_score()
+    }
+}
+
+priv fn Game.note_score(mut g: Game) {
+    if g.score > g.high_score() {
+        g.new_record = true
+        if g.mode == Mode.Classic {
+            g.best_classic = g.score
+        } else {
+            g.best_portal = g.score
+        }
+    }
+}
+
+priv fn Game.spawn_food(mut g: Game) -> bool {
+    let count = g.food_slots()
+    if count == 0u64 { return false }
+    let pick = g.rng_next() % count
+    let seen = 0u64
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let c = Cell { x: x.to_i64(), y: y.to_i64() }
+            if g.food_slot_free(c) {
+                if seen == pick {
+                    g.food = c
+                    return true
+                }
+                seen += 1u64
+            }
+        }
+    }
+    false
+}
+
+priv fn Game.spawn_bonus(mut g: Game) -> bool {
+    let count = g.bonus_slots()
+    if count == 0u64 { return false }
+    let pick = g.rng_next() % count
+    let seen = 0u64
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let c = Cell { x: x.to_i64(), y: y.to_i64() }
+            if g.bonus_slot_free(c) {
+                if seen == pick {
+                    g.bonus = .Some(c)
+                    g.bonus_ms = BONUS_TTL_MS
+                    return true
+                }
+                seen += 1u64
+            }
+        }
+    }
+    false
+}
+
+priv fn Game.food_slots(g: Game) -> u64 {
+    let count = 0u64
+    for y in 0..g.h {
+        for x in 0..g.w {
+            if g.food_slot_free(Cell { x: x.to_i64(), y: y.to_i64() }) { count += 1u64 }
+        }
+    }
+    count
+}
+
+priv fn Game.bonus_slots(g: Game) -> u64 {
+    let count = 0u64
+    for y in 0..g.h {
+        for x in 0..g.w {
+            if g.bonus_slot_free(Cell { x: x.to_i64(), y: y.to_i64() }) { count += 1u64 }
+        }
+    }
+    count
+}
+
+priv fn Game.food_slot_free(g: Game, c: Cell) -> bool {
+    if cell_on_body(g, c) { return false }
+    if g.bonus is .Some(b) && b == c { return false }
+    true
+}
+
+priv fn Game.bonus_slot_free(g: Game, c: Cell) -> bool {
+    if c == g.food { return false }
+    g.food_slot_free(c)
+}
+
+priv fn cell_on_body(g: Game, c: Cell) -> bool {
+    for i in 0..g.body.len() {
+        if g.body[i] == c { return true }
+    }
+    false
+}
+
+priv fn Game.rng_next(mut g: Game) -> u64 {
+    let x0 = g.rng
+    let x1 = x0 ^ (x0 >> 12u64)
+    let x2 = x1 ^ (x1 << 25u64)
+    let x3 = x2 ^ (x2 >> 27u64)
+    g.rng = x3
+    std.u64.wrapping_mul(x3, 2685821657736338717u64)
+}
+
+priv fn normalize_seed(seed: u64) -> u64 {
+    if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+}
+
+priv fn start_head_x(w: u64) -> u64 {
+    let half = w / 2u64
+    let padded = if half < 3u64 { 3u64 } else { half }
+    if padded >= w { w - 1u64 } else { padded }
+}
+
+priv fn wrap_axis(v: i64, n: u64) -> i64 {
+    if n == 0u64 { return 0i64 }
+    let m = n.to_i64()
+    if v < 0i64 { v + m } else if v >= m { v - m } else { v }
+}
+
+/// Persistent records. The format is intentionally tiny so a damaged file is easy to ignore.
+@derive(std.Json, Copy, Eq)
+pub struct SaveData {
+    pub best_classic: u64 = 0u64,
+    pub best_portal: u64 = 0u64,
+    pub portal_selected: bool = false,
+}
+
+pub fn save_encode(data: SaveData) -> str {
+    std.json.encode<SaveData>(data)
+}
+
+pub fn save_decode(text: str) -> SaveData {
+    std.json.decode<SaveData>(text) ?? SaveData {}
+}

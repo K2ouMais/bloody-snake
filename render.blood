@@ -1,0 +1,582 @@
+/// Terminal chrome, HUD, menus, overlays and the TUI canvas bridge.
+namespace bloody_snake
+
+pub struct Layout {
+    pub cols: u64,
+    pub rows: u64,
+    pub ok: bool,
+    pub stage_x: u64,
+    pub stage_w: u64,
+    pub top: u64,
+    pub header_y: u64,
+    pub border_x: u64,
+    pub border_y: u64,
+    pub border_w: u64,
+    pub border_h: u64,
+    pub board_x: u64,
+    pub board_y: u64,
+    pub board_w: u64,
+    pub board_h: u64,
+    pub footer_y: u64,
+}
+
+/// Derives the largest playfield that fits the current terminal.
+/// Each tile is a 2x2 pixel block rendered as 2 columns x 1 row; three columns on the left
+/// hold the row ruler (two digits + current-row marker).
+pub fn compute_layout(cols: u64, rows: u64) -> Layout {
+    let ok = cols >= MIN_COLS && rows >= MIN_ROWS
+    // Reserve one column of breathing room on both sides (label ruler + border + margins).
+    let avail_w = std.u64.saturating_sub(cols, LABEL_W + 4u64)
+    let bw_raw = avail_w / 2u64
+    let board_w = if bw_raw > MAX_BOARD_W { MAX_BOARD_W } else { bw_raw }
+    let avail_h = std.u64.saturating_sub(rows, 5u64)
+    let board_h = if avail_h > MAX_BOARD_H { MAX_BOARD_H } else { avail_h }
+    let border_w = board_w * 2u64 + 2u64
+    let border_h = board_h + 2u64
+    let stage_w = LABEL_W + border_w
+    let stage_x = if cols > stage_w { (cols - stage_w) / 2u64 } else { 0u64 }
+    let used_h = board_h + 5u64
+    let top = if rows > used_h { (rows - used_h) / 2u64 } else { 0u64 }
+    let border_x = stage_x + LABEL_W
+    Layout {
+        cols,
+        rows,
+        ok,
+        stage_x,
+        stage_w,
+        top,
+        header_y: top,
+        border_x,
+        border_y: top + 2u64,
+        border_w,
+        border_h,
+        board_x: border_x + 1u64,
+        board_y: top + 3u64,
+        board_w,
+        board_h,
+        footer_y: top + 4u64 + board_h,
+    }
+}
+
+priv fn sty(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
+}
+
+priv fn sty_bold(fg: u32, bg: u32) -> terminal.Style {
+    let s = sty(fg, bg)
+    let attr = terminal.attr_with(s.attr, terminal.ATTR_BOLD)
+    terminal.style_full(s.fg, s.bg, attr)
+}
+
+priv fn tw(g: terminal.Grid, s: str) -> u64 {
+    ui.tokens.str_width_with(s, g.width_method)
+}
+
+priv fn put_text(mut g: terminal.Grid, x: u64, y: u64, s: str, fg: u32, bg: u32, bold: bool) {
+    let style = if bold { sty_bold(fg, bg) } else { sty(fg, bg) }
+    let _ = terminal.put_str(mut g, x, y, s, style)
+}
+
+priv fn put_right(mut g: terminal.Grid, x_right: u64, y: u64, s: str, fg: u32, bg: u32, bold: bool) {
+    let w = tw(g, s)
+    let x = std.u64.saturating_sub(x_right, w)
+    put_text(mut g, x, y, s, fg, bg, bold)
+}
+
+priv fn put_center(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, fg: u32, bg: u32, bold: bool) {
+    let sw = tw(g, s)
+    let off = if sw < w { (w - sw) / 2u64 } else { 0u64 }
+    put_text(mut g, x + off, y, s, fg, bg, bold)
+}
+
+pub fn fmt_tenths(ms: u64) -> str {
+    let whole = ms / 1000u64
+    let frac = (ms % 1000u64) / 100u64
+    "$whole.$frac"
+}
+
+pub fn combo_color(g: Game) -> u32 {
+    if !g.combo_active() { return C_DIM }
+    if g.combo >= 5u64 { C_GOLD } else if g.combo >= 3u64 { C_CORAL } else { C_MINT }
+}
+
+priv fn mode_color(mode: Mode) -> u32 {
+    if mode == Mode.Portal { C_CYAN } else { C_CORAL }
+}
+
+priv fn draw_brand(mut g: terminal.Grid, x: u64, y: u64) -> u64 {
+    let w1 = tw(g, "BLOODY")
+    put_text(mut g, x, y, "BLOODY", C_CORAL, C_BG, true)
+    let x2 = x + w1 + 1u64
+    put_text(mut g, x2, y, "SNAKE", C_MINT, C_BG, true)
+    x2 + tw(g, "SNAKE")
+}
+
+priv fn draw_header(app: App, lay: Layout, mut g: terminal.Grid) {
+    let x0 = lay.stage_x
+    let xr = x0 + lay.stage_w
+    let y0 = lay.header_y
+    let y1 = y0 + 1u64
+    let brand_end = draw_brand(mut g, x0, y0)
+    let g0 = app.game
+
+    // Top right: mode + separator + current tick speed.
+    let tempo = "${g0.tick_ms} ms"
+    let tempo_w = tw(g, tempo)
+    let tempo_x = std.u64.saturating_sub(xr, tempo_w)
+    put_right(mut g, xr, y0, tempo, C_CYAN, C_BG, false)
+    let sep_x = std.u64.saturating_sub(tempo_x, 2u64)
+    let mode_end = std.u64.saturating_sub(sep_x, 2u64)
+    let mtxt = Mode.title(g0.mode)
+    let mcol = mode_color(g0.mode)
+    let mw = tw(g, mtxt)
+    if mode_end > x0 + mw + 2u64 {
+        put_text(mut g, sep_x, y0, "·", C_DIM, C_BG, false)
+        put_right(mut g, mode_end, y0, mtxt, mcol, C_BG, true)
+        let mx = std.u64.saturating_sub(mode_end, mw)
+        if mx >= x0 + 3u64 && mx - 2u64 > brand_end {
+            put_text(mut g, mx - 2u64, y0, "◆", mcol, C_BG, false)
+        }
+    }
+    let tag = "FRISS. WACHSE. ÜBERLEBE."
+    if lay.stage_w >= 80u64 {
+        put_center(mut g, x0, y0, lay.stage_w, tag, C_DIM, C_BG, false)
+    }
+
+    // Second row: compact score / record / combo / bonus strip.
+    let score_txt = "${g0.score}"
+    let label_score = "PUNKTE "
+    let score_w = tw(g, label_score) + tw(g, score_txt)
+    let best = g0.high_score()
+    let best_txt = "$best"
+    let label_best = "REKORD "
+    let record_w = tw(g, label_best) + tw(g, best_txt)
+
+    let comboing = g0.combo_ms > 0u64 && g0.combo > 1u64
+    let combo_txt = if comboing {
+        "COMBO x${g0.combo}  ${fmt_tenths(g0.combo_ms)}s"
+    } else {
+        "COMBO x1"
+    }
+    let combo_w = tw(g, combo_txt)
+    let bonus_on = g0.bonus_active()
+    let bonus_txt = if bonus_on { "◆ ${fmt_tenths(g0.bonus_ms)}s" } else { "" }
+    let bonus_w = if bonus_on { tw(g, bonus_txt) } else { 0u64 }
+    let bonus_extra = if bonus_on { 2u64 + bonus_w } else { 0u64 }
+    let need_all = score_w + 2u64 + record_w + 2u64 + combo_w + bonus_extra
+    let need_no_combo = score_w + 2u64 + record_w + bonus_extra
+    let show_combo = !bonus_on || need_all <= lay.stage_w
+
+    let x = x0
+    put_text(mut g, x, y1, label_score, C_MUTED, C_BG, false)
+    let x_score = x + tw(g, label_score)
+    put_text(mut g, x_score, y1, score_txt, C_MINT_HI, C_BG, true)
+
+    let x_rec = x + score_w + 2u64
+    put_text(mut g, x_rec, y1, label_best, C_MUTED, C_BG, false)
+    put_text(mut g, x_rec + tw(g, label_best), y1, best_txt, C_GOLD, C_BG, true)
+
+    if show_combo {
+        let x_combo = x_rec + record_w + 2u64
+        if comboing {
+            put_text(mut g, x_combo, y1, combo_txt, combo_color(g0), C_BG, true)
+        } else {
+            put_text(mut g, x_combo, y1, combo_txt, C_DIM, C_BG, false)
+        }
+    }
+    if bonus_on {
+        if (show_combo && need_all <= lay.stage_w) || (!show_combo && need_no_combo <= lay.stage_w) {
+            put_right(mut g, xr, y1, bonus_txt, C_GOLD, C_BG, true)
+        }
+    }
+}
+
+priv fn draw_board_frame(app: App, lay: Layout, mut g: terminal.Grid) {
+    let phase = app.game.phase
+    let border = C_BORDER
+    if app.fx.flash_ms > 0u64 && app.fx.flash_max > 0u64 {
+        let k = fclamp(app.fx.flash_ms.to_f64() / app.fx.flash_max.to_f64(), 0.0, 1.0)
+        border = pix_mix(C_BORDER, C_WHITE, k * 0.9)
+    } else if phase == Phase.Dying || phase == Phase.GameOver {
+        border = 0x7A2740
+    } else if phase == Phase.Paused {
+        border = 0x3C5B8C
+    } else if app.game.bonus_active() {
+        let pulse = 0.5 + 0.5 * std.f64.sin(app.anim_ms.to_f64() / 140.0)
+        border = pix_mix(C_BORDER, C_GOLD, 0.42 + 0.38 * pulse)
+    }
+    let area = terminal.rect(lay.border_x, lay.border_y, lay.border_w, lay.border_h)
+    terminal.draw_box(mut g, area, terminal.Border.Rounded, sty(border, C_BG))
+}
+
+priv fn shake_offset(app: App) -> (i64, i64) {
+    if app.fx.shake_ms == 0u64 || app.fx.shake_max == 0u64 { return (0i64, 0i64) }
+    let k = fclamp(app.fx.shake_ms.to_f64() / app.fx.shake_max.to_f64(), 0.0, 1.0)
+    let amp = 1.8 * k + 0.35
+    let t = app.anim_ms.to_f64()
+    let ox = std.f64.round(std.f64.sin(t * 0.118) * amp).to_i64()
+    let oy = std.f64.round(std.f64.cos(t * 0.143 + 0.7) * amp).to_i64()
+    (ox, oy)
+}
+
+priv fn draw_float_texts(app: App, lay: Layout, mut g: terminal.Grid) {
+    for i in 0..app.fx.texts.len() {
+        let ft = app.fx.texts[i]
+        let frac = if ft.max_ms == 0u64 { 0.0 } else { fclamp(ft.life_ms.to_f64() / ft.max_ms.to_f64(), 0.0, 1.0) }
+        let color = pix_mix(0x0A1224, ft.color, fclamp(frac * 2.4, 0.0, 1.0))
+        let label = ft.text.clone()
+        let twid = tw(g, label)
+        let board_l = lay.board_x.to_i64()
+        let board_r = board_l + (lay.board_w * 2u64).to_i64()
+        let board_t = lay.board_y.to_i64()
+        let board_b = board_t + lay.board_h.to_i64()
+
+        let raw_col = board_l + (ft.x - twid.to_f64() * 0.5).to_i64()
+        let raw_row = board_t + (ft.y / 2.0).to_i64()
+        let min_col = board_l + 1i64
+        let max_col = board_r - twid.to_i64() - 1i64
+        let col = if raw_col < min_col { min_col } else if raw_col > max_col { max_col } else { raw_col }
+        let row = if raw_row < board_t { board_t } else if raw_row > board_b - 1i64 { board_b - 1i64 } else { raw_row }
+        if col >= 0i64 && row >= 0i64 {
+            let cu = col.to_u64()
+            let ru = row.to_u64()
+            let chip = terminal.rect(cu - 1u64, ru, twid + 2u64, 1u64)
+            terminal.clear_rect(mut g, chip, sty(0x0A1224, 0x0A1224))
+            put_text(mut g, cu, ru, label, color, 0x0A1224, true)
+        }
+    }
+}
+
+priv fn draw_countdown(app: App, lay: Layout, mut g: terminal.Grid) {
+    let num = app.game.countdown_number()
+    if num == 0u64 { return }
+    let text = "$num"
+    let badge_w = 16u64
+    let badge_h = 9u64
+    // Top-right corner: intentionally clear of the centered starting snake so the
+    // countdown never hides the player during the first ticks.
+    let bx = lay.board_x + lay.board_w * 2u64 - badge_w - 1u64
+    let by = lay.board_y + 1u64
+    let c0 = C_CORAL
+    let c1 = C_ORANGE
+    let c2 = C_GOLD
+    let border = C_CORAL
+    if num == 2u64 {
+        c0 = C_GOLD
+        c1 = C_ORANGE
+        c2 = C_CORAL
+        border = C_GOLD
+    } else if num == 1u64 {
+        c0 = C_MINT_HI
+        c1 = C_CYAN
+        c2 = C_VIOLET
+        border = C_MINT
+    }
+    let pulse = 0.5 + 0.5 * std.f64.sin(app.anim_ms.to_f64() / 120.0)
+    border = pix_mix(border, C_WHITE, pulse * 0.35)
+    let area = terminal.rect(bx, by, badge_w, badge_h)
+    terminal.clear_rect(mut g, area, sty(0x0A1224, 0x0A1224))
+    terminal.draw_box(mut g, area, terminal.Border.Rounded, sty(border, 0x0A1224))
+    draw_pixel_word(mut g, bx + 3u64, by + 1u64, text, c0, c1, c2, 0x0A1224, 2u64)
+}
+
+pub fn fmt_row_label(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "$n" }
+}
+
+/// Left-side row ruler: 1-based row numbers, with the snake's row, the food's row and the
+/// bonus row color-coded. A marker points at the row the head currently occupies.
+priv fn draw_row_ruler(app: App, lay: Layout, mut g: terminal.Grid) {
+    let g0 = app.game
+    let x = lay.stage_x
+    let active = g0.phase != Phase.Menu && g0.phase != Phase.GameOver
+    let head_y = if g0.body.len() > 0u64 { g0.body[0u64].y } else { -1i64 }
+    let food_y = if active { g0.food.y } else { -1i64 }
+    let bonus_y = if g0.bonus_active() { g0.bonus_cell().y } else { -1i64 }
+    for r in 0..lay.board_h {
+        let ry = lay.board_y + r
+        let ri = r.to_i64()
+        let fg = 0x4A5D84
+        let bold = false
+        let marker = " "
+        if active && ri == head_y {
+            fg = C_MINT_HI
+            bold = true
+            marker = "▸"
+        } else if active && ri == bonus_y {
+            fg = C_GOLD
+            bold = true
+            marker = "◆"
+        } else if active && ri == food_y {
+            fg = 0xE06A8D
+            marker = "·"
+        }
+        put_text(mut g, x, ry, fmt_row_label(r + 1u64), fg, C_BG, bold)
+        if marker != " " {
+            put_text(mut g, x + 2u64, ry, marker, fg, C_BG, bold)
+        }
+    }
+}
+
+priv fn draw_footer(app: App, lay: Layout, mut g: terminal.Grid) {
+    let y = lay.footer_y
+    let x0 = lay.stage_x
+    let w = lay.stage_w
+    let phase = app.game.phase
+    if phase == Phase.Paused {
+        put_center(mut g, x0, y, w, "P / ESC  WEITER   ·   R  NEUSTART   ·   Q  MENÜ", C_MUTED, C_BG, false)
+    } else if phase == Phase.GameOver {
+        put_center(mut g, x0, y, w, "ENTER  NOCHMAL   ·   ESC / Q  MENÜ", C_MUTED, C_BG, false)
+    } else if w >= 80u64 {
+        put_text(mut g, x0, y, "PFEILE / WASD  STEUERN   ·   P  PAUSE   ·   R  NEUSTART   ·   ESC  MENÜ", C_MUTED, C_BG, false)
+        put_right(mut g, x0 + w, y, "Q  MENÜ", C_DIM, C_BG, false)
+    } else {
+        put_center(mut g, x0, y, w, "PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ", C_MUTED, C_BG, false)
+    }
+}
+
+priv fn dim_screen(mut g: terminal.Grid, cols: u64, rows: u64, alpha: u8) {
+    terminal.blend_rect(mut g, terminal.rect(0u64, 0u64, cols, rows), 0x02040A, alpha, C_BG)
+}
+
+priv fn draw_pause_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
+    dim_screen(mut g, lay.cols, lay.rows, 150u8)
+    let w = 48u64
+    let h = 11u64
+    let px = (lay.cols - w) / 2u64
+    let py = (lay.rows - h) / 2u64
+
+    terminal.clear_rect(mut g, terminal.rect(px + 2u64, py + 1u64, w, h), sty(C_SHADOW, C_SHADOW))
+    terminal.clear_rect(mut g, terminal.rect(px, py, w, h), sty(C_PANEL, C_PANEL))
+    terminal.draw_box(mut g, terminal.rect(px, py, w, h), terminal.Border.Rounded, sty(0x3C6C8E, C_PANEL))
+
+    let word = "PAUSE"
+    let ww = pixel_word_width(word, 1u64)
+    draw_pixel_word(mut g, px + (w - ww) / 2u64, py + 1u64, word, C_MINT_HI, C_CYAN, 0x8AA4FF, C_PANEL, 1u64)
+
+    let msg = if app.paused_by_focus {
+        "Fokus verloren – automatisch pausiert."
+    } else {
+        "Das Spiel ist pausiert."
+    }
+    put_center(mut g, px, py + 6u64, w, msg, C_INK, C_PANEL, false)
+    put_center(mut g, px, py + 8u64, w, "P / ESC  WEITER   ·   R  NEUSTART   ·   Q  MENÜ", C_MUTED, C_PANEL, false)
+}
+
+priv fn draw_gameover_overlay(app: App, lay: Layout, mut g: terminal.Grid) {
+    dim_screen(mut g, lay.cols, lay.rows, 170u8)
+    let g0 = app.game
+    let w = 56u64
+    let h = 15u64
+    let px = (lay.cols - w) / 2u64
+    let py = (lay.rows - h) / 2u64
+
+    let cleared = g0.cause == Cause.Cleared
+    let border = if g0.new_record && g0.score > 0u64 { C_GOLD } else if cleared { C_GOLD } else { 0x88324C }
+    terminal.clear_rect(mut g, terminal.rect(px + 2u64, py + 1u64, w, h), sty(C_SHADOW, C_SHADOW))
+    terminal.clear_rect(mut g, terminal.rect(px, py, w, h), sty(C_PANEL, C_PANEL))
+    terminal.draw_box(mut g, terminal.rect(px, py, w, h), terminal.Border.Thick, sty(border, C_PANEL))
+
+    let word = "GAME OVER"
+    let ww = pixel_word_width(word, 1u64)
+    if cleared || (g0.new_record && g0.score > 0u64) {
+        draw_pixel_word(mut g, px + (w - ww) / 2u64, py + 1u64, word, C_GOLD, C_ORANGE, C_CORAL, C_PANEL, 1u64)
+    } else {
+        draw_pixel_word(mut g, px + (w - ww) / 2u64, py + 1u64, word, C_HOT, C_CORAL, C_ORANGE, C_PANEL, 1u64)
+    }
+
+    // Score + record line, centered from colored pieces.
+    let score = g0.score
+    let best = g0.high_score()
+    let lab1 = "PUNKTE "
+    let val1 = "$score"
+    let sep = "  ·  "
+    let lab2 = "REKORD "
+    let val2 = "$best"
+    let total = tw(g, lab1) + tw(g, val1) + tw(g, sep) + tw(g, lab2) + tw(g, val2)
+    let sx = px + (w - total) / 2u64
+    put_text(mut g, sx, py + 6u64, lab1, C_MUTED, C_PANEL, false)
+    sx += tw(g, lab1)
+    put_text(mut g, sx, py + 6u64, val1, C_MINT_HI, C_PANEL, true)
+    sx += tw(g, val1)
+    put_text(mut g, sx, py + 6u64, sep, C_DIM, C_PANEL, false)
+    sx += tw(g, sep)
+    put_text(mut g, sx, py + 6u64, lab2, C_MUTED, C_PANEL, false)
+    sx += tw(g, lab2)
+    put_text(mut g, sx, py + 6u64, val2, C_GOLD, C_PANEL, true)
+
+    let cause_txt = Cause.title(g0.cause)
+    put_center(mut g, px, py + 7u64, w, cause_txt, if cleared { C_GOLD } else { C_MUTED }, C_PANEL, false)
+
+    if g0.new_record && g0.score > 0u64 {
+        put_center(mut g, px, py + 9u64, w, "◆  NEUER REKORD  ◆", C_GOLD_HI, C_PANEL, true)
+    }
+
+    put_center(mut g, px, py + 11u64, w, "ENTER / LEERTASTE  NOCHMAL   ·   ESC / Q  MENÜ", C_INK, C_PANEL, false)
+    put_center(mut g, px, py + 12u64, w, "R  SOFORT NEUSTART", C_DIM, C_PANEL, false)
+}
+
+priv fn render_game(app: App, lay: Layout, mut g: terminal.Grid) {
+    terminal.clear_rect(mut g, terminal.rect(0u64, 0u64, lay.cols, lay.rows), sty(C_BG, C_BG))
+    draw_header(app, lay, mut g)
+
+    let (ox, oy) = shake_offset(app)
+    paint_board_scene(app, mut g, lay.board_x, lay.board_y, lay.board_w * 2u64, lay.board_h, ox, oy)
+    draw_row_ruler(app, lay, mut g)
+    draw_board_frame(app, lay, mut g)
+    draw_float_texts(app, lay, mut g)
+    draw_footer(app, lay, mut g)
+
+    let phase = app.game.phase
+    if phase == Phase.Countdown {
+        draw_countdown(app, lay, mut g)
+    } else if phase == Phase.Paused {
+        draw_pause_overlay(app, lay, mut g)
+    } else if phase == Phase.GameOver {
+        draw_gameover_overlay(app, lay, mut g)
+    }
+}
+
+priv fn render_menu(app: App, lay: Layout, mut g: terminal.Grid) {
+    paint_menu_background(app, mut g, lay.cols, lay.rows)
+    let cols = lay.cols
+    let rows = lay.rows
+    let top = if rows > 20u64 { (rows - 20u64) / 2u64 } else { 0u64 }
+    let title_bg = 0x070B16
+
+    // Stacked pixel-font logo.
+    let w1 = pixel_word_width("BLOODY", 1u64)
+    let x1 = if cols > w1 { (cols - w1) / 2u64 } else { 0u64 }
+    draw_pixel_word(mut g, x1, top, "BLOODY", C_HOT, C_CORAL, C_ORANGE, title_bg, 1u64)
+    let w2 = pixel_word_width("SNAKE", 1u64)
+    let x2 = if cols > w2 { (cols - w2) / 2u64 } else { 0u64 }
+    draw_pixel_word(mut g, x2, top + 4u64, "SNAKE", C_MINT_HI, C_CYAN, C_VIOLET, title_bg, 1u64)
+
+    // Spaced tagline on a clean dark plaque.
+    let tag = "N E O N   A R C A D E   S N A K E"
+    let tagw = tw(g, tag)
+    let tag_y = top + 9u64
+    if cols > tagw + 8u64 {
+        let tx = (cols - tagw) / 2u64
+        terminal.clear_rect(mut g, terminal.rect(tx - 3u64, tag_y, tagw + 6u64, 1u64), sty(C_BG, C_BG))
+        put_text(mut g, tx, tag_y, tag, 0xA8BBE6, C_BG, true)
+    }
+
+    // Two mode cards, 28 cols each with a 2-col gap.
+    let cards_y = top + 11u64
+    let cards_total = 58u64
+    let cards_x = if cols > cards_total { (cols - cards_total) / 2u64 } else { 0u64 }
+    for i in 0..2u64 {
+        let mode = if i == 0u64 { Mode.Classic } else { Mode.Portal }
+        let selected = app.game.mode == mode
+        let cxp = cards_x + i * 30u64
+        let cw = 28u64
+        let ch = 5u64
+        let accent = mode_color(mode)
+        let cbg = if selected { C_PANEL_HI } else { 0x0A101F }
+        let cb = if selected { accent } else { 0x2B3A5C }
+        let area = terminal.rect(cxp, cards_y, cw, ch)
+        terminal.clear_rect(mut g, area, sty(cbg, cbg))
+        if selected {
+            terminal.draw_box(mut g, area, terminal.Border.Thick, sty(cb, cbg))
+        } else {
+            terminal.draw_box(mut g, area, terminal.Border.Rounded, sty(cb, cbg))
+        }
+
+        let title = Mode.title(mode)
+        let title_fg = if selected { accent } else { 0x9FB0D2 }
+        put_center(mut g, cxp, cards_y + 1u64, cw, title, title_fg, cbg, true)
+        if selected {
+            put_text(mut g, cxp + 3u64, cards_y + 1u64, "◆", accent, cbg, false)
+        }
+        let tagline = Mode.tagline(mode)
+        put_center(mut g, cxp, cards_y + 2u64, cw, tagline, if selected { C_INK } else { C_MUTED }, cbg, false)
+
+        let best = if mode == Mode.Classic { app.game.best_classic } else { app.game.best_portal }
+        if best == 0u64 {
+            put_center(mut g, cxp, cards_y + 3u64, cw, "NOCH KEIN REKORD", C_DIM, cbg, false)
+        } else {
+            let label = "REKORD "
+            let val = "$best"
+            let total_w = tw(g, label) + tw(g, val)
+            let bx = cxp + (cw - total_w) / 2u64
+            put_text(mut g, bx, cards_y + 3u64, label, if selected { C_MUTED } else { C_DIM }, cbg, false)
+            put_text(mut g, bx + tw(g, label), cards_y + 3u64, val, if selected { C_GOLD } else { 0xC7A45A }, cbg, true)
+        }
+    }
+
+    // Start prompt: key badge + label.
+    let badge = " ENTER / LEERTASTE "
+    let label = "SPIEL STARTEN"
+    let bw = tw(g, badge)
+    let lw = tw(g, label)
+    let total = bw + 2u64 + lw
+    let prompt_y = top + 17u64
+    if cols > total + 6u64 {
+        let sx = (cols - total) / 2u64
+        terminal.clear_rect(mut g, terminal.rect(sx - 3u64, prompt_y, total + 6u64, 1u64), sty(C_BG, C_BG))
+        let raw_pulse = 0.5 + 0.5 * std.f64.sin(app.anim_ms.to_f64() / 260.0)
+        let pulse = (raw_pulse * 4.0 + 0.5).to_u64().to_f64() / 4.0
+        let badge_bg = pix_mix(C_MINT, C_MINT_HI, pulse * 0.55)
+        terminal.clear_rect(mut g, terminal.rect(sx, prompt_y, bw, 1u64), sty(badge_bg, badge_bg))
+        put_text(mut g, sx, prompt_y, badge, C_BG, badge_bg, true)
+        put_text(mut g, sx + bw + 2u64, prompt_y, label, C_INK, C_BG, true)
+    }
+
+    // Bottom hints on a subtle plaque.
+    let hint = "A/D oder ←/→: Modus  ·  Q: Beenden"
+    let hw = tw(g, hint)
+    let hint_y = top + 19u64
+    if cols > hw + 8u64 {
+        let hx = (cols - hw) / 2u64
+        terminal.clear_rect(mut g, terminal.rect(hx - 3u64, hint_y, hw + 6u64, 1u64), sty(C_BG, C_BG))
+        put_text(mut g, hx, hint_y, hint, C_MUTED, C_BG, false)
+    }
+}
+
+priv fn render_too_small(lay: Layout, mut g: terminal.Grid) {
+    terminal.clear_rect(mut g, terminal.rect(0u64, 0u64, lay.cols, lay.rows), sty(C_BG, C_BG))
+    let title = "BLOODY SNAKE"
+    let line1 = "Terminal zu klein"
+    let line2 = "Benötigt: 58 x 22"
+    let line3 = "Aktuell: ${lay.cols} x ${lay.rows}"
+    let line4 = "Bitte Fenster vergrößern."
+    if lay.rows >= 6u64 && lay.cols >= 20u64 {
+        let start_y = (lay.rows - 5u64) / 2u64
+        put_center(mut g, 0u64, start_y, lay.cols, title, C_CORAL, C_BG, true)
+        put_center(mut g, 0u64, start_y + 1u64, lay.cols, line1, C_INK, C_BG, true)
+        put_center(mut g, 0u64, start_y + 2u64, lay.cols, line2, C_MUTED, C_BG, false)
+        put_center(mut g, 0u64, start_y + 3u64, lay.cols, line3, C_CYAN, C_BG, false)
+        put_center(mut g, 0u64, start_y + 4u64, lay.cols, line4, C_DIM, C_BG, false)
+    } else if lay.rows > 0u64 {
+        let _ = terminal.put_str_fit(mut g, 0u64, 0u64, lay.cols, line1, sty_bold(C_INK, C_BG), ui.tokens.Cut.Right)
+    }
+}
+
+pub fn render_app(app: App, mut g: terminal.Grid) {
+    let lay = compute_layout(g.cols, g.rows)
+    if !lay.ok {
+        render_too_small(lay, mut g)
+        return
+    }
+    if app.game.phase == Phase.Menu {
+        render_menu(app, lay, mut g)
+    } else {
+        render_game(app, lay, mut g)
+    }
+}
+
+/// Full-screen TUI declaration: a single canvas that custom-paints every frame.
+pub fn view_draw<Msg>(mut v: tui.View<Msg>) {
+    v.col_keyed("root", width: .Fill, height: .Fill) { mut v =>
+        v.canvas("stage", width: .Fill, height: .Fill, tag: 1u32)
+    }
+}
+
+pub fn paint_after<Msg>(app: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid) {
+    tui.paint_each_canvas(d, l, mut g) { slot, _vis, mut g =>
+        if slot.tag == 1u32 {
+            render_app(app, mut g)
+        }
+    }
+}

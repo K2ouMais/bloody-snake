@@ -1,0 +1,519 @@
+namespace bloody_snake
+
+fn test_caps() -> terminal.Caps {
+    terminal.caps_for_env("xterm-256color", "truecolor", .None, .Some("ghostty"), false)
+}
+
+fn render_text(mut app: App, cols: u16, rows: u16) -> str {
+    app.set_terminal(cols.to_u64(), rows.to_u64())
+    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(cols, rows, ui.tokens.Theme.Dark, test_caps(), tui.RunConfig {})
+    let _ = rt.render_with_canvas(
+        16_000_000u64,
+        { mut v => view_draw<u8>(mut v) },
+        { d, l, mut g => paint_after<u8>(app, d, l, mut g) },
+    )
+    rt.capture_text()
+}
+
+fn playing_app_at(cols: u64, rows: u64, seed: u64) -> App {
+    let app = App.new(0u64, 0u64, false)
+    app.set_terminal(cols, rows)
+    app.start_run(seed)
+    app.advance(COUNTDOWN_MS)
+    assert app.game.phase == Phase.Playing
+    app
+}
+
+fn playing_app(seed: u64) -> App {
+    playing_app_at(100u64, 30u64, seed)
+}
+
+test "layout derives a large playfield from the terminal size and caps huge windows" {
+    let too_narrow = compute_layout(57u64, 24u64)
+    assert !too_narrow.ok
+    let too_low = compute_layout(80u64, 21u64)
+    assert !too_low.ok
+
+    let min_ok = compute_layout(58u64, 22u64)
+    assert min_ok.ok
+    assert min_ok.board_w == 25u64
+    assert min_ok.board_h == 17u64
+    assert min_ok.border_w == 52u64
+    assert min_ok.border_h == 19u64
+    assert min_ok.stage_w == 55u64
+    assert min_ok.stage_x == 1u64
+    assert min_ok.border_x == min_ok.stage_x + LABEL_W
+    assert min_ok.board_x == min_ok.border_x + 1u64
+    assert min_ok.border_y == 2u64
+    assert min_ok.board_y == 3u64
+    assert min_ok.footer_y == 21u64
+
+    let small = compute_layout(80u64, 24u64)
+    assert small.board_w == 36u64
+    assert small.board_h == 19u64
+    assert small.stage_w == 77u64
+    assert small.stage_x == 1u64
+    assert small.footer_y == 23u64
+
+    let medium = compute_layout(100u64, 30u64)
+    assert medium.board_w == 46u64
+    assert medium.board_h == 25u64
+    assert medium.border_w == 94u64
+    assert medium.stage_w == 97u64
+    assert medium.stage_x == 1u64
+    assert medium.footer_y == 29u64
+
+    let large = compute_layout(120u64, 36u64)
+    assert large.board_w == 56u64
+    assert large.board_h == 31u64
+    assert large.stage_w == 117u64
+    assert large.stage_x == 1u64
+
+    // The field grows monotonically with the window.
+    assert small.board_w > min_ok.board_w
+    assert medium.board_w > small.board_w
+    assert large.board_w > medium.board_w
+    assert large.board_h > medium.board_h
+
+    // Absurdly large windows are capped and the stage is centered inside them.
+    let huge = compute_layout(220u64, 70u64)
+    assert huge.ok
+    assert huge.board_w == MAX_BOARD_W
+    assert huge.board_h == MAX_BOARD_H
+    assert huge.stage_w == LABEL_W + 2u64 * MAX_BOARD_W + 2u64
+    assert huge.stage_x == (220u64 - huge.stage_w) / 2u64
+    assert huge.top == (70u64 - (MAX_BOARD_H + 5u64)) / 2u64
+    assert huge.footer_y == huge.top + 4u64 + MAX_BOARD_H
+}
+
+test "menu renders title, mode cards and prompt at 80x24 and 120x36" {
+    let app = App.new(120u64, 0u64, false)
+    let text = render_text(mut app, 80u16, 24u16)
+    assert text.contains("KLASSISCH")
+    assert text.contains("PORTAL")
+    assert text.contains("SPIEL STARTEN")
+    assert text.contains("Wände töten. Kein Ausweg.")
+    assert text.contains("Ränder werden zu Tunneln.")
+    assert text.contains("REKORD 120")
+    assert text.contains("NOCH KEIN REKORD")
+    assert text.contains("A/D oder ←/→: Modus")
+
+    let wide = render_text(mut app, 120u16, 36u16)
+    assert wide.contains("SPIEL STARTEN")
+    assert wide.contains("REKORD 120")
+    assert wide.len() > 0u64
+}
+
+test "selected portal mode is highlighted and saved as portal" {
+    let app = App.new(10u64, 80u64, true)
+    assert app.game.mode == Mode.Portal
+    let text = render_text(mut app, 100u16, 30u16)
+    assert text.contains("PORTAL")
+    assert text.contains("REKORD 80")
+}
+
+test "gameplay hud, footer and row ruler adapt to an 80x24 terminal" {
+    let app = playing_app_at(80u64, 24u64, 42u64)
+    assert app.game.w == 36u64
+    assert app.game.h == 19u64
+    let text = render_text(mut app, 80u16, 24u16)
+    assert text.contains("PUNKTE 0")
+    assert text.contains("REKORD 0")
+    assert text.contains("KLASSISCH")
+    assert text.contains("COMBO x1")
+    assert text.contains("150 ms")
+    assert text.contains("PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ")
+    assert text.contains("FRISS. WACHSE. ÜBERLEBE.") == false
+
+    // Left row ruler: 1-based numbers for all 19 rows, head row marker at its center row.
+    let lines = text.lines()
+    assert lines.len() == 24u64
+    let lay = compute_layout(80u64, 24u64)
+    assert lines[lay.board_y].trim().starts_with("01")
+    assert lines[lay.board_y + lay.board_h - 1u64].trim().starts_with("19")
+    let head_row = app.game.body[0u64].y.to_u64()
+    assert lines[lay.board_y + head_row].trim().starts_with("10")
+    assert lines[lay.board_y + head_row].contains("▸")
+
+    // Without side cards, the right header slot shows the golden bonus timer.
+    app.game.bonus = .Some(Cell { x: 5i64, y: 5i64 })
+    app.game.bonus_ms = 6900u64
+    let with_bonus = render_text(mut app, 80u16, 24u16)
+    assert with_bonus.contains("◆ 6.9s")
+    assert with_bonus.contains("COMBO x1")
+}
+
+test "a 120x36 terminal gets the full 57x31 playfield and wide hud" {
+    let app = playing_app_at(120u64, 36u64, 42u64)
+    assert app.game.w == 56u64
+    assert app.game.h == 31u64
+    app.game.best_classic = 250u64
+    let text = render_text(mut app, 120u16, 36u16)
+    assert text.contains("PUNKTE")
+    assert text.contains("REKORD")
+    assert text.contains("250")
+    assert text.contains("COMBO")
+    assert text.contains("150 ms")
+    assert text.contains("PFEILE / WASD  STEUERN")
+    assert text.contains("FRISS. WACHSE. ÜBERLEBE.")
+    assert text.contains("N E O N   A R C A D E") == false
+
+    let lines = text.lines()
+    let lay = compute_layout(120u64, 36u64)
+    assert lines.len() == 36u64
+    assert lines[lay.board_y].trim().starts_with("01")
+    assert lines[lay.board_y + lay.board_h - 1u64].trim().starts_with("31")
+    let head_row = app.game.body[0u64].y.to_u64()
+    assert lines[lay.board_y + head_row].trim().starts_with("16")
+    assert lines[lay.board_y + head_row].contains("▸")
+}
+
+test "countdown renders cleanly at small and large sizes" {
+    let app = App.new(0u64, 0u64, false)
+    app.set_terminal(64u64, 22u64)
+    app.start_run(7u64)
+    assert app.game.w == 28u64
+    assert app.game.h == 17u64
+    let narrow = render_text(mut app, 64u16, 22u16)
+    assert narrow.contains("PUNKTE 0")
+    assert narrow.contains("PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ")
+
+    let app2 = App.new(0u64, 0u64, false)
+    app2.set_terminal(120u64, 30u64)
+    app2.start_run(7u64)
+    let wide = render_text(mut app2, 120u16, 30u16)
+    assert wide.contains("150 ms")
+
+    app.advance(400u64)
+    assert app.game.countdown_number() == 2u64
+    let two = render_text(mut app, 80u16, 24u16)
+    assert two.len() > 0u64
+}
+
+test "pause overlay and focus-loss message render" {
+    let app = playing_app_at(80u64, 24u64, 5u64)
+    app.toggle_pause()
+    let text = render_text(mut app, 80u16, 24u16)
+    assert text.contains("Das Spiel ist pausiert.")
+    assert text.contains("P / ESC  WEITER")
+    assert text.contains("R  NEUSTART")
+    assert text.contains("Q  MENÜ")
+
+    app.toggle_pause()
+    assert app.game.phase == Phase.Playing
+    app.focus_lost()
+    assert app.game.phase == Phase.Paused
+    assert app.paused_by_focus
+    let auto = render_text(mut app, 100u16, 28u16)
+    assert auto.contains("Fokus verloren – automatisch pausiert.")
+}
+
+test "game over overlay shows cause, stats and new-record badge" {
+    let app = playing_app_at(80u64, 24u64, 9u64)
+    app.game.score = 130u64
+    app.game.best_classic = 130u64
+    app.game.new_record = true
+    app.game.cause = .SelfHit
+    app.game.phase = .GameOver
+    let text = render_text(mut app, 80u16, 24u16)
+    assert text.contains("PUNKTE 130")
+    assert text.contains("REKORD 130")
+    assert text.contains("In den eigenen Schwanz gebissen")
+    assert text.contains("NEUER REKORD")
+    assert text.contains("ENTER / LEERTASTE  NOCHMAL")
+    assert text.contains("R  SOFORT NEUSTART")
+
+    app.game.new_record = false
+    app.game.score = 40u64
+    app.game.best_classic = 130u64
+    app.game.cause = .Wall
+    let normal = render_text(mut app, 120u16, 36u16)
+    assert normal.contains("Wand getroffen")
+    assert normal.contains("PUNKTE 40")
+    assert normal.contains("REKORD 130")
+    assert normal.contains("NEUER REKORD") == false
+}
+
+test "too-small terminal shows a friendly resize hint" {
+    let app = App.new(0u64, 0u64, false)
+    let text = render_text(mut app, 40u16, 10u16)
+    assert text.contains("Terminal zu klein")
+    assert text.contains("Benötigt: 58 x 22")
+    assert text.contains("Aktuell: 40 x 10")
+    assert text.contains("Bitte Fenster vergrößern.")
+
+    let tiny = render_text(mut app, 12u16, 2u16)
+    assert tiny.len() > 0u64
+}
+
+test "effects spawn on eating and expire over time" {
+    let app = playing_app(77u64)
+    let head = app.game.body[0u64]
+    app.game.food = Cell { x: head.x + 1i64, y: head.y }
+    let tick = app.game.tick_ms
+    app.advance(tick)
+    assert app.game.score == 10u64
+    assert app.game.new_record
+    assert app.save_dirty
+    assert app.fx.particles.len() == 14u64
+    assert app.fx.texts.len() == 1u64
+    assert app.fx.texts[0u64].text == "+10"
+    assert app.fx.flash_ms > 0u64
+    assert app.fx.shake_ms > 0u64
+
+    let n_before = app.fx.particles.len()
+    let life_before = app.fx.particles[0u64].life_ms
+    app.fx.update(100u64)
+    assert app.fx.particles.len() == n_before
+    assert app.fx.particles[0u64].life_ms < life_before
+    app.fx.update(1000u64)
+    assert app.fx.particles.len() == 0u64
+    assert app.fx.texts.len() == 0u64
+    assert app.fx.flash_ms == 0u64
+    assert app.fx.shake_ms == 0u64
+}
+
+test "death creates a burst and transitions to game over" {
+    let app = playing_app_at(60u64, 22u64, 11u64)
+    assert app.game.w == 26u64
+    assert app.game.h == 17u64
+    let wx = app.game.w.to_i64() - 1i64
+    let body = [Cell { x: wx, y: 2i64 }, Cell { x: wx - 1i64, y: 2i64 }, Cell { x: wx - 2i64, y: 2i64 }, Cell { x: wx - 3i64, y: 2i64 }].to_vec()
+    app.game.body = body
+    app.game.prev = app.game.body.clone()
+    app.game.dir = .Right
+    app.game.food = Cell { x: 0i64, y: 0i64 }
+    app.game.acc_ms = 0u64
+    app.advance(app.game.tick_ms)
+    assert app.game.phase == Phase.Dying
+    assert app.game.cause == .Wall
+    assert app.fx.particles.len() == 30u64
+    assert app.fx.shake_ms > 0u64
+    assert app.fx.flash_ms > 0u64
+    app.advance(DYING_MS)
+    assert app.game.phase == Phase.GameOver
+    assert app.save_dirty
+}
+
+test "new record and bonus pickups drive saves and gold bursts" {
+    let app = playing_app(21u64)
+    app.game.foods = 4u64
+    app.game.combo = 2u64
+    app.game.combo_ms = 2000u64
+    let head = app.game.body[0u64]
+    app.game.food = Cell { x: head.x + 1i64, y: head.y }
+    let tick = app.game.tick_ms
+    app.advance(tick)
+    assert app.game.bonus_active()
+    assert app.game.score == 30u64
+    assert app.fx.particles.len() == 14u64
+    assert app.save_dirty
+
+    let h2 = app.game.body[0u64]
+    app.fx.clear()
+    app.save_dirty = false
+    app.game.bonus = .Some(Cell { x: h2.x + 1i64, y: h2.y })
+    app.game.bonus_ms = BONUS_TTL_MS
+    app.game.food = Cell { x: 0i64, y: 0i64 }
+    app.game.combo_ms = 3000u64
+    app.game.acc_ms = 0u64
+    let tick2 = app.game.tick_ms
+    app.advance(tick2)
+    assert app.game.score == 30u64 + 50u64 * 3u64
+    assert app.fx.particles.len() == 24u64
+    assert app.fx.texts[0u64].text == "+150"
+    assert app.fx.flash_ms == 220u64
+}
+
+test "terminal resizes grow, shrink or safely restart the live field" {
+    let app = App.new(0u64, 0u64, false)
+    app.set_terminal(80u64, 24u64)
+    app.start_run(1234u64)
+    app.advance(COUNTDOWN_MS)
+    assert app.game.phase == Phase.Playing
+    assert app.game.w == 36u64
+    assert app.game.h == 19u64
+
+    // Growing keeps the whole run: snake, food, score and phase stay untouched.
+    let head = app.game.body[0u64]
+    let food = app.game.food
+    app.game.score = 40u64
+    app.set_terminal(120u64, 36u64)
+    assert app.game.phase == Phase.Playing
+    assert app.game.w == 56u64
+    assert app.game.h == 31u64
+    assert app.game.score == 40u64
+    assert app.game.body[0u64] == head
+    assert app.game.food == food
+
+    // Shrinking is live as long as the snake and pickups remain inside the new bounds.
+    let safe = [Cell { x: 10i64, y: 5i64 }, Cell { x: 9i64, y: 5i64 }, Cell { x: 8i64, y: 5i64 }, Cell { x: 7i64, y: 5i64 }].to_vec()
+    app.game.body = safe
+    app.game.prev = app.game.body.clone()
+    app.game.dir = .Right
+    app.game.food = Cell { x: 2i64, y: 2i64 }
+    app.game.bonus = Option<Cell>.None
+    app.game.bonus_ms = 0u64
+    app.set_terminal(58u64, 22u64)
+    assert app.game.phase == Phase.Playing
+    assert app.game.w == 25u64
+    assert app.game.h == 17u64
+    assert app.game.score == 40u64
+    assert app.game.body[0u64] == Cell { x: 10i64, y: 5i64 }
+
+    // A shrink that would cut through the snake restarts cleanly on the new field.
+    app.set_terminal(100u64, 30u64)
+    assert app.game.w == 46u64
+    let edge = [Cell { x: 44i64, y: 4i64 }, Cell { x: 43i64, y: 4i64 }, Cell { x: 42i64, y: 4i64 }, Cell { x: 41i64, y: 4i64 }].to_vec()
+    app.game.body = edge
+    app.game.prev = app.game.body.clone()
+    app.game.food = Cell { x: 3i64, y: 3i64 }
+    app.game.score = 90u64
+    app.set_terminal(58u64, 22u64)
+    assert app.game.phase == Phase.Countdown
+    assert app.game.w == 25u64
+    assert app.game.h == 17u64
+    assert app.game.score == 0u64
+    assert app.game.body[0u64] == Cell { x: 12i64, y: 8i64 }
+
+    // Too-small windows leave the game state frozen and untouched until it fits again.
+    let keep_w = app.game.w
+    let keep_h = app.game.h
+    let keep_cd = app.game.countdown_ms
+    app.set_terminal(30u64, 10u64)
+    assert !compute_layout(app.term_cols, app.term_rows).ok
+    assert app.game.w == keep_w
+    assert app.game.h == keep_h
+    assert app.game.countdown_ms == keep_cd
+    app.set_terminal(58u64, 22u64)
+    assert app.game.w == 25u64
+    assert app.game.h == 17u64
+    assert app.game.countdown_ms == keep_cd
+
+    // Going back to the menu adopts the current terminal dimensions for the next run.
+    app.to_menu()
+    app.set_terminal(120u64, 36u64)
+    assert app.game.w == 56u64
+    assert app.game.h == 31u64
+    app.start_run(77u64)
+    assert app.game.w == 56u64
+    assert app.game.h == 31u64
+}
+
+test "keyboard mapping drives menu, steering, pause, restart and game over" {
+    let app = App.new(0u64, 0u64, false)
+    // Mode switching in the menu.
+    handle_key(mut app, 100u32, 0u8, 1_000u64)
+    assert app.game.mode == Mode.Portal
+    handle_key(mut app, 100u32, 0u8, 2_000u64)
+    assert app.game.mode == Mode.Classic
+    handle_key(mut app, terminal.KEY_RIGHT, 0u8, 3_000u64)
+    assert app.game.mode == Mode.Portal
+    assert app.save_dirty
+    // Enter starts the countdown on the current 100x30 field (46x25 tiles).
+    handle_key(mut app, terminal.KEY_ENTER, 0u8, 4_000u64)
+    assert app.game.phase == Phase.Countdown
+    assert app.game.w == 46u64
+    assert app.game.h == 25u64
+
+    // Pre-steering during the countdown is accepted and not reversed later.
+    handle_key(mut app, terminal.KEY_UP, 0u8, 5_000u64)
+    assert app.game.next_dir == Option.Some(Dir.Up)
+    app.advance(COUNTDOWN_MS)
+    assert app.game.phase == Phase.Playing
+    app.advance(app.game.tick_ms)
+    assert app.game.dir == Dir.Up
+    handle_key(mut app, 115u32, 0u8, 6_000u64) // s: reverse is ignored
+    assert app.game.next_dir is Option.None
+    handle_key(mut app, 97u32, 0u8, 6_100u64) // a: left turn
+    assert app.game.next_dir == Option.Some(Dir.Left)
+
+    // Pause / resume.
+    handle_key(mut app, 112u32, 0u8, 7_000u64)
+    assert app.game.phase == Phase.Paused
+    handle_key(mut app, terminal.KEY_ESCAPE, 0u8, 7_100u64)
+    assert app.game.phase == Phase.Playing
+
+    // Restart resets score and phase.
+    app.game.score = 70u64
+    handle_key(mut app, 114u32, 0u8, 8_000u64)
+    assert app.game.phase == Phase.Countdown
+    assert app.game.score == 0u64
+
+    // Back to menu.
+    handle_key(mut app, 113u32, 0u8, 8_500u64)
+    assert app.game.phase == Phase.Menu
+    // Q in the menu quits.
+    handle_key(mut app, 113u32, 0u8, 9_000u64)
+    assert app.quit
+}
+
+test "game over and focus events work through input handlers" {
+    let app = playing_app(33u64)
+    app.game.phase = .GameOver
+    handle_key(mut app, 32u32, 0u8, 10_000u64)
+    assert app.game.phase == Phase.Countdown
+    handle_event(mut app, terminal.Event.Focus { gained: false }, 10_100u64)
+    assert app.game.phase == Phase.Countdown
+    app.advance(COUNTDOWN_MS)
+    assert app.game.phase == Phase.Playing
+    handle_event(mut app, terminal.Event.Focus { gained: false }, 10_200u64)
+    assert app.game.phase == Phase.Paused
+    assert app.paused_by_focus
+    handle_event(mut app, terminal.Event.Focus { gained: true }, 10_300u64)
+    assert app.game.phase == Phase.Paused
+    handle_key(mut app, 27u32, 0u8, 10_400u64)
+    assert app.game.phase == Phase.Playing
+
+    // Ctrl-C quits from anywhere.
+    handle_key(mut app, 3u32, 0u8, 10_500u64)
+    assert app.quit
+}
+
+test "persist and load_save round-trip through the host filesystem" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/tmp/bloody-snake-test")
+        let app = App.new(0u64, 0u64, false)
+        app.game.best_classic = 321u64
+        app.game.best_portal = 654u64
+        app.game.mode = Mode.Portal
+        persist(app)
+        let loaded = load_save()
+        assert loaded.best_classic == 321u64
+        assert loaded.best_portal == 654u64
+        assert loaded.portal_selected
+
+        // Overwrite with a fresh classic selection.
+        app.game.mode = Mode.Classic
+        app.game.best_classic = 999u64
+        persist(app)
+        let loaded2 = load_save()
+        assert loaded2.best_classic == 999u64
+        assert loaded2.best_portal == 654u64
+        assert !loaded2.portal_selected
+    }
+}
+
+test "missing or damaged save files fall back to defaults" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/tmp/bloody-snake-empty")
+        let loaded = load_save()
+        assert loaded == SaveData {}
+
+        let dir = "/tmp/bloody-snake-empty/bloody-snake"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("$dir/save.json", std.bytes.of_str("{not valid json"))?
+        let damaged = load_save()
+        assert damaged == SaveData {}
+
+        // HOME is used when XDG_DATA_HOME is absent.
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        std.sys.Env.Test.set("HOME", "/home/snake")
+        let home_dir = "/home/snake/.local/share/bloody-snake"
+        std.sys.Fs.make_dir_all(home_dir)?
+        std.sys.Fs.write("$home_dir/save.json", std.bytes.of_str(save_encode(SaveData { best_portal: 77u64, portal_selected: true })))?
+        let from_home = load_save()
+        assert from_home.best_portal == 77u64
+        assert from_home.portal_selected
+    }
+}
