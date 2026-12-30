@@ -4,6 +4,8 @@
 
 # Bloody Snake
 
+[![CI](https://github.com/K2ouMais/bloody-snake/actions/workflows/ci.yml/badge.svg)](https://github.com/K2ouMais/bloody-snake/actions/workflows/ci.yml)
+
 A modern neon arcade snake game for the terminal, written in Blood.
 
 - Smooth 60 fps interpolation on a sub-cell pixel canvas (`▀` half-blocks, truecolor)
@@ -95,3 +97,7 @@ Structure:
 - `render.blood` – size-dependent layout, HUD, row ruler, menu, countdown, pause/game-over overlays, TUI canvas bridge
 - `main.blood` – terminal loop, input mapping, focus pause and file persistence
 - `game_tests.blood`, `render_tests.blood` – tests
+
+## License
+
+Bloody Snake is open source software licensed under the [MIT License](LICENSE).
