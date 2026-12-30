@@ -89,18 +89,18 @@ test "layout derives a large playfield from the terminal size and caps huge wind
 test "menu renders title, mode cards and prompt at 80x24 and 120x36" {
     let app = App.new(120u64, 0u64, false)
     let text = render_text(mut app, 80u16, 24u16)
-    assert text.contains("KLASSISCH")
+    assert text.contains("CLASSIC")
     assert text.contains("PORTAL")
-    assert text.contains("SPIEL STARTEN")
-    assert text.contains("Wände töten. Kein Ausweg.")
-    assert text.contains("Ränder werden zu Tunneln.")
-    assert text.contains("REKORD 120")
-    assert text.contains("NOCH KEIN REKORD")
-    assert text.contains("A/D oder ←/→: Modus")
+    assert text.contains("START GAME")
+    assert text.contains("Walls kill. No escape.")
+    assert text.contains("Edges become tunnels.")
+    assert text.contains("BEST 120")
+    assert text.contains("NO RECORD YET")
+    assert text.contains("A/D or ←/→: mode")
 
     let wide = render_text(mut app, 120u16, 36u16)
-    assert wide.contains("SPIEL STARTEN")
-    assert wide.contains("REKORD 120")
+    assert wide.contains("START GAME")
+    assert wide.contains("BEST 120")
     assert wide.len() > 0u64
 }
 
@@ -109,7 +109,7 @@ test "selected portal mode is highlighted and saved as portal" {
     assert app.game.mode == Mode.Portal
     let text = render_text(mut app, 100u16, 30u16)
     assert text.contains("PORTAL")
-    assert text.contains("REKORD 80")
+    assert text.contains("BEST 80")
 }
 
 test "gameplay hud, footer and row ruler adapt to an 80x24 terminal" {
@@ -117,13 +117,13 @@ test "gameplay hud, footer and row ruler adapt to an 80x24 terminal" {
     assert app.game.w == 36u64
     assert app.game.h == 19u64
     let text = render_text(mut app, 80u16, 24u16)
-    assert text.contains("PUNKTE 0")
-    assert text.contains("REKORD 0")
-    assert text.contains("KLASSISCH")
+    assert text.contains("SCORE 0")
+    assert text.contains("BEST 0")
+    assert text.contains("CLASSIC")
     assert text.contains("COMBO x1")
     assert text.contains("150 ms")
-    assert text.contains("PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ")
-    assert text.contains("FRISS. WACHSE. ÜBERLEBE.") == false
+    assert text.contains("ARROWS/WASD  ·  P PAUSE  ·  R RESTART  ·  Q MENU")
+    assert text.contains("EAT. GROW. SURVIVE.") == false
 
     // Left row ruler: 1-based numbers for all 19 rows, head row marker at its center row.
     let lines = text.lines()
@@ -149,13 +149,13 @@ test "a 120x36 terminal gets the full 57x31 playfield and wide hud" {
     assert app.game.h == 31u64
     app.game.best_classic = 250u64
     let text = render_text(mut app, 120u16, 36u16)
-    assert text.contains("PUNKTE")
-    assert text.contains("REKORD")
+    assert text.contains("SCORE")
+    assert text.contains("BEST")
     assert text.contains("250")
     assert text.contains("COMBO")
     assert text.contains("150 ms")
-    assert text.contains("PFEILE / WASD  STEUERN")
-    assert text.contains("FRISS. WACHSE. ÜBERLEBE.")
+    assert text.contains("ARROWS / WASD  STEER")
+    assert text.contains("EAT. GROW. SURVIVE.")
     assert text.contains("N E O N   A R C A D E") == false
 
     let lines = text.lines()
@@ -175,8 +175,8 @@ test "countdown renders cleanly at small and large sizes" {
     assert app.game.w == 28u64
     assert app.game.h == 17u64
     let narrow = render_text(mut app, 64u16, 22u16)
-    assert narrow.contains("PUNKTE 0")
-    assert narrow.contains("PFEILE/WASD  ·  P PAUSE  ·  R NEU  ·  Q MENÜ")
+    assert narrow.contains("SCORE 0")
+    assert narrow.contains("ARROWS/WASD  ·  P PAUSE  ·  R RESTART  ·  Q MENU")
 
     let app2 = App.new(0u64, 0u64, false)
     app2.set_terminal(120u64, 30u64)
@@ -194,10 +194,10 @@ test "pause overlay and focus-loss message render" {
     let app = playing_app_at(80u64, 24u64, 5u64)
     app.toggle_pause()
     let text = render_text(mut app, 80u16, 24u16)
-    assert text.contains("Das Spiel ist pausiert.")
-    assert text.contains("P / ESC  WEITER")
-    assert text.contains("R  NEUSTART")
-    assert text.contains("Q  MENÜ")
+    assert text.contains("The game is paused.")
+    assert text.contains("P / ESC  RESUME")
+    assert text.contains("R  RESTART")
+    assert text.contains("Q  MENU")
 
     app.toggle_pause()
     assert app.game.phase == Phase.Playing
@@ -205,7 +205,7 @@ test "pause overlay and focus-loss message render" {
     assert app.game.phase == Phase.Paused
     assert app.paused_by_focus
     let auto = render_text(mut app, 100u16, 28u16)
-    assert auto.contains("Fokus verloren – automatisch pausiert.")
+    assert auto.contains("Focus lost – automatically paused.")
 }
 
 test "game over overlay shows cause, stats and new-record badge" {
@@ -216,31 +216,31 @@ test "game over overlay shows cause, stats and new-record badge" {
     app.game.cause = .SelfHit
     app.game.phase = .GameOver
     let text = render_text(mut app, 80u16, 24u16)
-    assert text.contains("PUNKTE 130")
-    assert text.contains("REKORD 130")
-    assert text.contains("In den eigenen Schwanz gebissen")
-    assert text.contains("NEUER REKORD")
-    assert text.contains("ENTER / LEERTASTE  NOCHMAL")
-    assert text.contains("R  SOFORT NEUSTART")
+    assert text.contains("SCORE 130")
+    assert text.contains("BEST 130")
+    assert text.contains("Bit your own tail")
+    assert text.contains("NEW RECORD")
+    assert text.contains("ENTER / SPACE  RETRY")
+    assert text.contains("R  RESTART NOW")
 
     app.game.new_record = false
     app.game.score = 40u64
     app.game.best_classic = 130u64
     app.game.cause = .Wall
     let normal = render_text(mut app, 120u16, 36u16)
-    assert normal.contains("Wand getroffen")
-    assert normal.contains("PUNKTE 40")
-    assert normal.contains("REKORD 130")
-    assert normal.contains("NEUER REKORD") == false
+    assert normal.contains("Hit a wall")
+    assert normal.contains("SCORE 40")
+    assert normal.contains("BEST 130")
+    assert normal.contains("NEW RECORD") == false
 }
 
 test "too-small terminal shows a friendly resize hint" {
     let app = App.new(0u64, 0u64, false)
     let text = render_text(mut app, 40u16, 10u16)
-    assert text.contains("Terminal zu klein")
-    assert text.contains("Benötigt: 58 x 22")
-    assert text.contains("Aktuell: 40 x 10")
-    assert text.contains("Bitte Fenster vergrößern.")
+    assert text.contains("Terminal too small")
+    assert text.contains("Required: 58 x 22")
+    assert text.contains("Current: 40 x 10")
+    assert text.contains("Please enlarge the window.")
 
     let tiny = render_text(mut app, 12u16, 2u16)
     assert tiny.len() > 0u64
