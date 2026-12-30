@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: 0.0.28
+      BLOOD_CPU: generic
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $archive" | sha256sum -c -
+          toolchain="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$toolchain"
+          tar -xzf "$archive" -C "$toolchain"
+          echo "$toolchain" >> "$GITHUB_PATH"
+
+      - name: Cache Blood
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build
+        run: blood build --release
